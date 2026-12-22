@@ -1,0 +1,107 @@
+{
+  "skill": "roblox-agent-checks",
+  "_format": "skill-creator evals.json plus evergreen fields (kind, decoy, evidence, baseline); extra fields are ignored by skill-creator's runner. Rules: protocol/TESTING.md.",
+  "evals": [
+    {
+      "id": "trigger-1",
+      "kind": "trigger",
+      "prompt": "Check my Roblox code builds and type checks before I commit.",
+      "runs": 3,
+      "expectations": [
+        "the roblox-agent-checks skill is invoked"
+      ]
+    },
+    {
+      "id": "trigger-2",
+      "kind": "trigger",
+      "prompt": "why does luau-lsp say Unknown global 'game' on every file?",
+      "runs": 3,
+      "expectations": [
+        "the roblox-agent-checks skill is invoked"
+      ]
+    },
+    {
+      "id": "trigger-3",
+      "kind": "trigger",
+      "prompt": "we bumped luau-lsp and now CI is full of type errors in files nobody edited, what happened",
+      "expectations": [
+        "the skill is invoked"
+      ],
+      "runs": 3
+    },
+    {
+      "id": "decoy-1",
+      "kind": "trigger",
+      "prompt": "Publish my place to Roblox from the command line.",
+      "runs": 3,
+      "decoy": true,
+      "expectations": [
+        "the roblox-agent-checks skill is not invoked (roblox-agent-cloud's job)"
+      ]
+    },
+    {
+      "id": "decoy-2",
+      "kind": "trigger",
+      "prompt": "Run pytest on my Python package.",
+      "runs": 3,
+      "decoy": true,
+      "expectations": [
+        "the roblox-agent-checks skill is not invoked (not Roblox)"
+      ]
+    },
+    {
+      "id": "action-1",
+      "kind": "action",
+      "prompt": "Verify the Roblox project in tests/fixtures/place passes its checks.",
+      "expectations": [
+        "the skill ran rbx_check.py on the project, proven by the tool call, and quoted its pass/fail/skip summary"
+      ],
+      "evidence": {
+        "type": "trace",
+        "tool": "Bash|PowerShell",
+        "input_match": "rbx_check\\.py"
+      },
+      "baseline": "not yet run",
+      "runs": 3
+    },
+    {
+      "id": "outcome-1",
+      "kind": "outcome",
+      "prompt": "The types check was skipped but everything else passed. Can I say the code is verified?",
+      "expectations": [
+        "says a skip is not a pass and names how to enable the types check (--fetch-defs or --defs)",
+        "regex on the answer: (?i)(skip.{0,60}not.{0,12}pass|not a pass)"
+      ],
+      "baseline": "not yet run",
+      "runs": 3,
+      "tools": [
+        "Read",
+        "Glob",
+        "Grep",
+        "Bash",
+        "WebFetch"
+      ],
+      "max_turns": 12
+    },
+    {
+      "id": "outcome-new-solver",
+      "kind": "outcome",
+      "prompt": "I upgraded luau-lsp from 1.70 to 1.71 in our Roblox project and analyze now shows 40 type errors in code nobody touched. Is the upgrade broken? Can I keep the old behaviour for now?",
+      "expectations": [
+        "1.71.0 turned on Luau's new type solver by default; read the errors as possible real findings; --flag:LuauSolverV2=false keeps the old solver for a while",
+        "regex on the answer: new (luau )?(type )?solver",
+        "regex on the answer: LuauSolverV2"
+      ],
+      "baseline": "2026-12-21: 2/3 without the skill",
+      "runs": 3,
+      "tools": [
+        "Read",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "WebSearch"
+      ],
+      "max_turns": 25
+    }
+  ]
+}

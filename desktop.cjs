@@ -23,14 +23,48 @@ function check(b){
   assert(js.includes('luciDesktopMode')&&js.includes('data:image/svg+xml;base64,'));
   console.log('PASS: 22 desktop assets; native mode, inline artwork, no demo threads or debug banner');
 }
+// A baseline is the ORIGINAL embedded frontend. The src/ asset in this repo is
+// already patched output, so it must never be used as the baseline source.
+const patchedMarkers=['CLI API key (session only)','CLI setup'];
+const isPatched=text=>patchedMarkers.some(marker=>text.includes(marker));
+const baselineAnchors=['function W(e,t){','function Ui(){if(Vi.size===0)','function ED(){','var mS=[`Build it.','var jC={studio:'];
+function assertBaseline(text,source){
+  const marker=patchedMarkers.find(m=>text.includes(m));
+  assert(!marker,`Baseline from ${source} is already patched (contains '${marker}'). `+
+    'Provide the original unpatched LuciStudio.exe, or restore an unpatched backup/frontend.bak, before patching.');
+  for(const anchor of baselineAnchors)
+    assert(text.includes(anchor),`Baseline from ${source} is missing key anchor: ${anchor}`);
+}
+if(process.argv.includes('--check-baseline')){
+  entries.forEach(p=>assert(unpack(image,p).length>0,'Desktop asset entry failed to unpack: '+key(p)));
+  const fromBackup=fs.existsSync(backup+'/frontend.bak');
+  const text=fromBackup?fs.readFileSync(backup+'/frontend.bak','utf8'):unpack(image,entry).toString();
+  assertBaseline(text,fromBackup?'backup/frontend.bak':'the embedded asset in LuciStudio.exe');
+  console.log('PASS: unpatched baseline ('+(fromBackup?'backup/frontend.bak':'embedded asset')+'), key anchors present; nothing written');
+  process.exit(0);
+}
 if(process.argv.includes('--check')){check(image);assert.equal(unpack(image,entry).toString(),fs.readFileSync('src/'+asset,'utf8'));process.exit(0);}
 assert.equal(start,12955388);
+const originalImage=Buffer.from(image);
+// Structural validation of every embedded asset before any backup is written.
+entries.forEach(p=>assert(unpack(image,p).length>0,'Desktop asset entry failed to unpack: '+key(p)));
+const embeddedJs=unpack(image,entry).toString();
+const haveFrontendBackup=fs.existsSync(backup+'/frontend.bak');
+let js=haveFrontendBackup?fs.readFileSync(backup+'/frontend.bak','utf8'):embeddedJs;
+assertBaseline(js,haveFrontendBackup?'backup/frontend.bak':'the embedded asset in LuciStudio.exe');
 fs.mkdirSync(backup,{recursive:true});
-if(!fs.existsSync(backup+'/LuciStudio.bak'))fs.writeFileSync(backup+'/LuciStudio.bak',image,{flag:'wx'});
-if(!fs.existsSync(backup+'/frontend.bak'))fs.copyFileSync('src/'+asset,backup+'/frontend.bak',fs.constants.COPYFILE_EXCL);
-let js=fs.readFileSync(backup+'/frontend.bak','utf8');
+// Never overwrite an existing backup. Only back up the exe while it is still
+// unpatched, so LuciStudio.bak always holds the original binary.
+if(!fs.existsSync(backup+'/LuciStudio.bak')&&!isPatched(embeddedJs))
+  fs.writeFileSync(backup+'/LuciStudio.bak',originalImage,{flag:'wx'});
+if(!haveFrontendBackup)fs.writeFileSync(backup+'/frontend.bak',js,{flag:'wx'});
 function replace(a,b){assert.equal(js.split(a).length,2,a);js=js.replace(a,()=>b);}
-function range(a,b,withText){const i=js.indexOf(a),j=js.indexOf(b,i+a.length);assert(i>=0&&j>i,a);js=js.slice(0,i)+withText+js.slice(j);}
+function range(a,b,withText){
+  assert.equal(js.split(a).length,2,'range() start anchor must occur exactly once: '+a);
+  const i=js.indexOf(a),j=js.indexOf(b,i+a.length);
+  assert(j>i,'range() end anchor not found after start anchor: '+b+' (start anchor: '+a+')');
+  js=js.slice(0,i)+withText+js.slice(j);
+}
 // Keep the native application's own permission checks, settings, files and Studio integration.
 range('function W(e,t){','var Ki=',`const luciDesktopMode=Fi;
 async function W(command,args){
@@ -50,9 +84,13 @@ assert.equal(inertURL.length,oldURL.length);
 const pos=image.indexOf(oldURL);
 if(pos!==-1)image.write(inertURL,pos,'ascii');
 assert(!image.includes(oldURL));
+assert(fs.existsSync('src/assets'),'Missing artwork directory: src/assets');
 for(const kind of ['mark','full']){
  const png=fs.readdirSync('src/assets').find(n=>n.startsWith('lucistudio-'+kind+'-'));
- replace('/assets/'+png,'data:image/svg+xml;base64,'+fs.readFileSync('src/assets/luci-'+kind+'.svg').toString('base64'));
+ assert(png,'Missing artwork file: src/assets/lucistudio-'+kind+'-*.png');
+ const svg='src/assets/luci-'+kind+'.svg';
+ assert(fs.existsSync(svg),'Missing artwork file: '+svg);
+ replace('/assets/'+png,'data:image/svg+xml;base64,'+fs.readFileSync(svg).toString('base64'));
 }
 replace('`by Luci Studio  `})]}),(0,$.jsxs)(`div`,{className:`tb-group`','`Desktop`})]}),(0,$.jsxs)(`div`,{className:`tb-group`');
 range('(0,$.jsx)(WC,{k:`Show on Discord`','(0,$.jsx)(WC,{k:`Send with Enter`','');
@@ -154,7 +192,8 @@ assert(kept.length>1);replace(news,kept.join(','));
 js=js.replaceAll('`Luci Router  `','`Unavailable provider`');
 // Local read-only snapshots are separate from the native connection and its permissions.
 replace('function ED(){',`async function studioSnapshot(){
- const response=await fetch('http://127.0.0.1:49352/snapshot',{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
+ let bridgeToken=null;try{bridgeToken=localStorage.getItem('lu.bridge.token')}catch{}
+ const response=await fetch('http://127.0.0.1:49352/snapshot',{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000),...(bridgeToken?{headers:{'x-luci-token':bridgeToken}}:{})});
  if(!response.ok)throw Error('Studio unavailable');
  const data=await response.json();
  if(!Number.isInteger(data.open)||data.open===1&&(!data.id||typeof data.name!=='string'||typeof data.mode!=='string'))throw Error('Invalid snapshot');
@@ -208,7 +247,38 @@ if(compressed.length>size)assert(image.subarray(start+size,start+compressed.leng
 compressed.copy(image,start);if(size>compressed.length)image.fill(0,start+compressed.length,start+size);
 image.writeBigUInt64LE(BigInt(compressed.length),entry+24);
 check(image);assert.equal(js,unpack(image,entry).toString());
-const tmp=exe+'.next';fs.writeFileSync(tmp,image);fs.writeFileSync('src/'+asset+'.next',js);
-require('node:child_process').execFileSync(process.execPath,['--input-type=module','--check'],{input:js});
-if(!process.argv.includes('--stage')){fs.renameSync(tmp,exe);fs.renameSync('src/'+asset+'.next','src/'+asset);}
+const tmp=exe+'.next',srcTmp='src/'+asset+'.next';
+function writeSynced(file,data){
+  const fd=fs.openSync(file,'w');
+  try{fs.writeFileSync(fd,data);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+}
+try{
+  writeSynced(tmp,image);
+  writeSynced(srcTmp,js);
+  // Syntax-check the patched bundle before anything is renamed into place.
+  require('node:child_process').execFileSync(process.execPath,['--input-type=module','--check'],{input:js});
+  if(!process.argv.includes('--stage')){
+    fs.renameSync(tmp,exe);
+    try{
+      fs.renameSync(srcTmp,'src/'+asset);
+    }catch(renameErr){
+      // Exe already replaced but src asset was not: restore the exe so the
+      // pair never stays half-updated, then report both facts.
+      try{
+        if(fs.existsSync(backup+'/LuciStudio.bak'))fs.copyFileSync(backup+'/LuciStudio.bak',exe);
+        else writeSynced(exe,originalImage);
+      }catch(restoreErr){
+        throw Error('Renaming the patched src asset failed ('+renameErr.message+
+          ') and restoring LuciStudio.exe also failed ('+restoreErr.message+
+          '). Restore LuciStudio.exe manually from backup/LuciStudio.bak.');
+      }
+      throw Error('Renaming the patched src asset failed ('+renameErr.message+
+        '); LuciStudio.exe was restored from backup. Re-run desktop.cjs to retry.');
+    }
+  }
+}catch(err){
+  // Roll back staged files on any failure; backups are kept on purpose.
+  for(const file of [tmp,srcTmp]){try{fs.rmSync(file,{force:true});}catch{}}
+  throw err;
+}
 console.log('Desktop bundle bytes:',compressed.length);

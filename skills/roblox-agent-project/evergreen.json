@@ -1,0 +1,67 @@
+{
+  "evergreen": "1.0",
+  "name": "roblox-agent-project",
+  "kind": "skill",
+  "main": "SKILL.md",
+  "files": {
+    "research": "RESEARCH.md",
+    "changelog": "CHANGELOG.md",
+    "learnings": "LEARNINGS.md",
+    "tests": "TESTS.md"
+  },
+  "protocol": "plugin",
+  "source": null,
+  "topic": "Roblox code on disk for agents: Studio Script Sync versus Rojo, Rokit toolchain, project layout, packages, one writer per script, luau-lsp editor types",
+  "tier": "moderate",
+  "interval_days": 20.0,
+  "last_checked": "2026-12-18",
+  "next_due": "2027-01-09",
+  "verify_at_use": false,
+  "volatile_claims": [],
+  "contradiction": null,
+  "events": [],
+  "streak": {
+    "quiet": 0,
+    "pinned_min": 0,
+    "pinned_max": 0,
+    "vau_quiet": 0
+  },
+  "history": [
+    {
+      "date": "2026-10-10",
+      "m": null,
+      "interval_after": 30,
+      "note": "created"
+    },
+    {
+      "date": "2026-11-15",
+      "m": 0.1,
+      "interval_after": 30.0,
+      "note": "quiet; StyLua 2.5.0 noted only; cost: searches ~3 · fetches ~1 · tool calls ~6"
+    },
+    {
+      "date": "2026-12-18",
+      "m": 0.35,
+      "interval_after": 20.0,
+      "note": "Rojo 7.8.0 upload key scopes; toolchain versions bumped; cost: searches 3 · fetches 0 · tool calls 8"
+    }
+  ],
+  "counts": {
+    "learnings": 0,
+    "changes": 0,
+    "research": 5,
+    "tests": 3
+  },
+  "consolidate_every": 25,
+  "tests": {
+    "last_run": "2026-10-10T23:55",
+    "harness": "evergreen-tester subagents, one run per case",
+    "env": "dev-machine",
+    "cases": 4,
+    "passed": 4,
+    "failed": 0,
+    "failing": [],
+    "last_failure": null,
+    "research_after_days": null
+  }
+}

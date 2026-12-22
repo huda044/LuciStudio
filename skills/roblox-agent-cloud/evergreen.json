@@ -1,0 +1,79 @@
+{
+  "evergreen": "1.0",
+  "name": "roblox-agent-cloud",
+  "kind": "skill",
+  "main": "SKILL.md",
+  "files": {
+    "research": "RESEARCH.md",
+    "changelog": "CHANGELOG.md",
+    "learnings": "LEARNINGS.md",
+    "tests": "TESTS.md"
+  },
+  "protocol": "plugin",
+  "source": null,
+  "topic": "Roblox Open Cloud for agents: Luau Execution tasks, Jest Roblox engine tests in CI, place version upload, API keys, scopes and rate limits",
+  "tier": "fast",
+  "interval_days": 4.67,
+  "last_checked": "2026-12-18",
+  "next_due": "2026-12-23",
+  "verify_at_use": false,
+  "volatile_claims": [],
+  "contradiction": null,
+  "events": [],
+  "streak": {
+    "quiet": 0,
+    "pinned_min": 0,
+    "pinned_max": 0,
+    "vau_quiet": 0
+  },
+  "history": [
+    {
+      "date": "2026-10-10",
+      "m": null,
+      "interval_after": 14,
+      "note": "created"
+    },
+    {
+      "date": "2026-10-11",
+      "m": 2,
+      "interval_after": 14,
+      "note": "live Open Cloud run"
+    },
+    {
+      "date": "2026-10-30",
+      "m": 0.1,
+      "interval_after": 14.0,
+      "note": "quiet: luau-execution STABLE, jest-roblox-cli patches; cost: searches 3 · fetches 1 · tool calls 12"
+    },
+    {
+      "date": "2026-11-15",
+      "m": 0.6,
+      "interval_after": 7.0,
+      "note": "Studio MCP open_cloud_invoke route added (R-20261115-1); cost: searches ~3 · fetches ~1 · tool calls ~6"
+    },
+    {
+      "date": "2026-12-18",
+      "m": 0.5,
+      "interval_after": 4.67,
+      "note": "Game Server API beta, 350+ endpoints and weekly release notes, Luau asset creation; cost: searches 3 · fetches 4 · tool calls 9"
+    }
+  ],
+  "counts": {
+    "learnings": 3,
+    "changes": 1,
+    "research": 8,
+    "tests": 4
+  },
+  "consolidate_every": 25,
+  "tests": {
+    "last_run": "2026-10-10T23:55",
+    "harness": "evergreen-tester subagents, one run per case",
+    "env": "dev-machine",
+    "cases": 4,
+    "passed": 4,
+    "failed": 0,
+    "failing": [],
+    "last_failure": null,
+    "research_after_days": null
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "evergreen": "1.0",
+  "name": "roblox-agent-workflow",
+  "kind": "skill",
+  "main": "SKILL.md",
+  "files": {
+    "research": "RESEARCH.md",
+    "changelog": "CHANGELOG.md",
+    "learnings": "LEARNINGS.md",
+    "tests": "TESTS.md"
+  },
+  "protocol": "plugin",
+  "source": null,
+  "topic": "Writing reviewable Roblox Luau with agents: agent-ready docs, deprecated APIs, client-server trust, DataStores, Server Authority, Creator Store backdoors, player-facing AI policy, AGENTS.md",
+  "tier": "moderate",
+  "interval_days": 30.0,
+  "last_checked": "2026-12-18",
+  "next_due": "2027-01-16",
+  "verify_at_use": false,
+  "volatile_claims": [],
+  "contradiction": null,
+  "events": [],
+  "streak": {
+    "quiet": 0,
+    "pinned_min": 0,
+    "pinned_max": 0,
+    "vau_quiet": 0
+  },
+  "history": [
+    {
+      "date": "2026-10-10",
+      "m": null,
+      "interval_after": 30,
+      "note": "created"
+    },
+    {
+      "date": "2026-11-15",
+      "m": 0.1,
+      "interval_after": 30.0,
+      "note": "quiet; StyLua 2.5.0 noted only; cost: searches ~3 · fetches ~1 · tool calls ~6"
+    },
+    {
+      "date": "2026-12-18",
+      "m": 0.1,
+      "interval_after": 30.0,
+      "note": "quiet; old Luau solver still available, no removal date; cost: searches 2 · fetches 0 · tool calls 3"
+    }
+  ],
+  "counts": {
+    "learnings": 1,
+    "changes": 1,
+    "research": 8,
+    "tests": 4
+  },
+  "consolidate_every": 25,
+  "tests": {
+    "last_run": "2026-10-23T12:00",
+    "harness": "headless claude -p, --setting-sources project,local, --plugin-dir worktree",
+    "env": "dev-machine",
+    "cases": 11,
+    "passed": 11,
+    "failed": 0,
+    "failing": [],
+    "last_failure": null,
+    "research_after_days": null
+  }
+}
