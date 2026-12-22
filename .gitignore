@@ -1,0 +1,20 @@
+# Local build inputs, binaries, caches and preview data
+backup/
+*.exe
+*.gguf
+*.next
+*.tmp
+*.log
+node_modules/
+src/__samples/
+src/updates/
+server.js
+
+# Local credentials and settings
+.env
+.env.*
+*.secrets*
+agent-keys*.json
+settings.json
+*.pem
+*.key

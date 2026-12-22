@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 900" width="900" height="900">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b79cff"/>
+      <stop offset="1" stop-color="#6c5ce7"/>
+    </linearGradient>
+    <radialGradient id="bg" cx="50%" cy="40%" r="65%">
+      <stop offset="0" stop-color="#1b1830"/>
+      <stop offset="1" stop-color="#0b0b12"/>
+    </radialGradient>
+  </defs>
+  <rect width="900" height="900" rx="140" fill="url(#bg)"/>
+  <circle cx="450" cy="380" r="210" fill="none" stroke="url(#g)" stroke-width="18" stroke-linecap="round" stroke-dasharray="980 340" transform="rotate(-38 450 380)" opacity=".85"/>
+  <path d="M340 210h80v250h160v72H340z" fill="url(#g)"/>
+  <path d="M600 232l18 44 44 18-44 18-18 44-18-44-44-18 44-18z" fill="#d9ccff"/>
+  <text x="450" y="700" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="112" font-weight="700" fill="#f2eefc">Luci<tspan fill="#8f7bff">Studio</tspan></text>
+</svg>
