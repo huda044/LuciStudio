@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LuciStudio — Local AI workspace for Roblox Studio</title>
+<meta name="description" content="LuciStudio is a Windows desktop integration for local Qwen chat, Claude Code / Codex / Antigravity CLI chat with custom endpoints, and read-only Roblox Studio snapshots.">
+<style>
+  :root {
+    --bg: #070810;
+    --bg-2: #0b0e1c;
+    --glass: rgba(16, 19, 34, .72);
+    --glass-2: rgba(24, 28, 48, .9);
+    --line: rgba(148, 163, 255, .14);
+    --line-2: rgba(148, 163, 255, .26);
+    --soft: rgba(255, 255, 255, .05);
+    --soft-2: rgba(255, 255, 255, .085);
+    --text: #eef1ff;
+    --text-2: #aab2d6;
+    --text-3: #727aa4;
+    --accent: #a493ec;
+    --accent-2: #5ee7ff;
+    --accent-3: #ff7ad9;
+    --accent-soft: rgba(164, 147, 236, .16);
+    --ok: #6fbf8b;
+    --warn: #d9a54a;
+    --err: #e5716a;
+    --grad: linear-gradient(135deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 55%, var(--accent-2)) 52%, color-mix(in srgb, var(--accent) 45%, var(--accent-3)) 100%);
+    --ease: cubic-bezier(.16, 1, .3, 1);
+    --max: 1120px;
+  }
+  [data-theme="light"] {
+    --bg: #f2f3fb;
+    --bg-2: #e9ecf9;
+    --glass: rgba(255, 255, 255, .72);
+    --glass-2: rgba(255, 255, 255, .92);
+    --line: rgba(72, 82, 140, .14);
+    --line-2: rgba(72, 82, 140, .24);
+    --soft: rgba(30, 40, 90, .045);
+    --soft-2: rgba(30, 40, 90, .08);
+    --text: #14172a;
+    --text-2: #4e5678;
+    --text-3: #7d84a6;
+    --accent: #6c5ce7;
+    --accent-2: #1d9bd1;
+    --accent-3: #d9469f;
+    --accent-soft: rgba(108, 92, 231, .12);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15.5px/1.65 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    letter-spacing: .005em;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(700px circle at var(--mx, 28%) var(--my, 14%), var(--accent-soft), transparent 70%),
+      radial-gradient(900px 540px at 88% 92%, color-mix(in srgb, var(--accent-2) 18%, transparent), transparent 65%),
+      linear-gradient(160deg, var(--bg), var(--bg-2));
+  }
+  #aurora { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; opacity: .8; }
+  .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; position: relative; z-index: 1; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .progress { position: fixed; top: 0; left: 0; height: 2px; width: 0; z-index: 100; background: var(--grad); box-shadow: 0 0 14px var(--accent); transition: width .08s linear; }
+  header {
+    position: sticky; top: 0; z-index: 90;
+    backdrop-filter: blur(22px) saturate(1.4);
+    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 82%, transparent), color-mix(in srgb, var(--bg) 62%, transparent));
+    border-bottom: 1px solid var(--line);
+  }
+  .head-in { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 0; }
+  .brand { display: flex; align-items: center; gap: 11px; font-weight: 680; letter-spacing: .01em; color: var(--text); }
+  .brand:hover { text-decoration: none; }
+  .brand-mark { width: 34px; height: 34px; border-radius: 10px; position: relative; display: grid; place-items: center; background: radial-gradient(circle at 35% 28%, #2a2454, #0b0b18); box-shadow: 0 0 24px var(--accent-soft), inset 0 0 0 1px var(--line-2); animation: float 7s ease-in-out infinite; }
+  .brand-mark svg { width: 24px; height: 24px; }
+  .brand-mark::after { content: ""; position: absolute; inset: -7px; border-radius: 14px; border: 1px solid transparent; background: conic-gradient(from 0deg, transparent, var(--accent), transparent 55%) border-box; mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0); -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0); animation: spin 9s linear infinite; opacity: .55; pointer-events: none; }
+  nav { display: flex; align-items: center; gap: 4px; font-size: 13.5px; }
+  nav a { color: var(--text-2); padding: 7px 11px; border-radius: 9px; transition: background .2s, color .2s; }
+  nav a:hover { color: var(--text); background: var(--soft); text-decoration: none; }
+  .head-actions { display: flex; align-items: center; gap: 8px; }
+  .icon-btn { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: var(--soft); color: var(--text-2); cursor: pointer; transition: transform .2s var(--ease), background .2s, color .2s, border-color .2s; }
+  .icon-btn:hover { color: var(--text); background: var(--soft-2); border-color: var(--line-2); transform: translateY(-1px); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 16px; border-radius: 12px; font-size: 13.5px; font-weight: 620; border: 1px solid var(--line-2); color: var(--text); background: var(--soft); cursor: pointer; font-family: inherit; transition: transform .25s var(--ease), background .2s, border-color .2s, box-shadow .25s; }
+  .btn:hover { text-decoration: none; background: var(--soft-2); border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 12px 30px rgba(0, 0, 0, .22); }
+  .btn:active { transform: translateY(0) scale(.98); }
+  .btn.primary { background: var(--grad); border-color: transparent; color: #fff; box-shadow: 0 10px 30px var(--accent-soft), inset 0 1px 0 rgba(255, 255, 255, .35); }
+  .btn.primary:hover { box-shadow: 0 14px 38px var(--accent-soft), 0 0 0 1px rgba(255, 255, 255, .2); }
+  .btn.sm { padding: 7px 11px; border-radius: 10px; font-size: 12.5px; }
+  .hero { padding: 66px 0 46px; display: grid; grid-template-columns: 1.02fr .98fr; gap: 48px; align-items: center; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; letter-spacing: .15em; text-transform: uppercase; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--line-2); border-radius: 999px; padding: 5px 12px; }
+  .eyebrow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); animation: pulse 2.4s ease-in-out infinite; }
+  h1 { font: 700 clamp(38px, 5.6vw, 68px)/1.02 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -.045em; margin: 20px 0 18px; }
+  h1 .grad { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { color: var(--text-2); font-size: 17px; max-width: 58ch; margin: 0 0 28px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .note { margin-top: 20px; font-size: 12.5px; color: var(--text-3); display: flex; gap: 9px; align-items: flex-start; max-width: 58ch; }
+  .note b { color: var(--text-2); font-weight: 600; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--text-2); background: var(--soft); white-space: nowrap; }
+  .pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .mock-wrap { perspective: 1200px; }
+  .mock { position: relative; border-radius: 22px; border: 1px solid var(--line-2); background: var(--glass-2); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); box-shadow: 0 40px 110px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .08); overflow: hidden; transform: rotateX(var(--tx, 4deg)) rotateY(var(--ty, -5deg)); transition: transform .4s var(--ease); }
+  .mock::before { content: ""; position: absolute; inset: 0; background: radial-gradient(520px circle at 20% 0%, var(--accent-soft), transparent 60%); pointer-events: none; }
+  .mock-bar { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--line); background: var(--soft); }
+  .mock-bar .dots { display: flex; gap: 6px; }
+  .mock-bar .dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); display: block; }
+  .mock-bar .dots i:first-child { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .mock-bar .title { font-size: 11px; color: var(--text-3); font-family: "Cascadia Code", Consolas, monospace; letter-spacing: .04em; }
+  .mock-body { display: grid; grid-template-columns: 92px 1fr; min-height: 360px; }
+  .mock-side { border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 7px; background: var(--soft); }
+  .mock-side i { height: 9px; border-radius: 999px; background: var(--soft-2); display: block; }
+  .mock-side i.on { background: linear-gradient(90deg, var(--accent), var(--accent-2)); width: 78%; box-shadow: 0 0 12px var(--accent-soft); }
+  .mock-side i:nth-child(2) { width: 88%; }
+  .mock-side i:nth-child(3) { width: 64%; }
+  .mock-side i:nth-child(4) { width: 72%; }
+  .mock-side i:nth-child(5) { width: 56%; }
+  .mock-main { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .mock-msg { align-self: flex-end; max-width: 82%; padding: 9px 12px; border-radius: 16px 16px 6px 16px; background: linear-gradient(135deg, var(--accent-soft), color-mix(in srgb, var(--accent) 10%, transparent)); border: 1px solid var(--line-2); font-size: 12px; color: var(--text); }
+  .mock-card { border: 1px solid var(--line); border-radius: 14px; background: var(--glass); overflow: hidden; }
+  .mock-card .h { display: flex; align-items: center; gap: 7px; padding: 8px 11px; border-bottom: 1px solid var(--line); font: 10.5px "Cascadia Code", Consolas, monospace; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; }
+  .mock-card .h b { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  .mock-card .b { padding: 10px 12px; display: grid; gap: 6px; }
+  .mock-line { height: 7px; border-radius: 999px; background: var(--soft-2); }
+  .mock-line.a { width: 74%; background: linear-gradient(90deg, var(--accent-soft), var(--accent-2)); opacity: .7; }
+  .mock-line.b { width: 52%; }
+  .mock-line.c { width: 86%; }
+  .mock-composer { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--line-2); border-radius: 16px; background: var(--glass); }
+  .mock-composer span { flex: 1; height: 9px; border-radius: 999px; background: var(--soft-2); }
+  .mock-composer b { width: 28px; height: 28px; border-radius: 9px; background: var(--grad); box-shadow: 0 0 18px var(--accent-soft); display: grid; place-items: center; color: #fff; font-size: 13px; }
+  .float-chip { position: absolute; display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--glass-2); backdrop-filter: blur(16px); font-size: 11px; color: var(--text-2); box-shadow: 0 16px 36px rgba(0, 0, 0, .3); animation: float 6s ease-in-out infinite; }
+  .float-chip.a { top: -14px; right: 22px; animation-delay: -1.5s; }
+  .float-chip.b { bottom: -14px; left: 22px; animation-delay: -3s; }
+  .float-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  section { padding: 42px 0; scroll-margin-top: 76px; }
+  .section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 22px; }
+  h2 { font: 650 clamp(24px, 3.2vw, 34px)/1.15 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -.03em; margin: 0 0 6px; }
+  .sub { color: var(--text-2); margin: 0; font-size: 14.5px; max-width: 62ch; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .card { position: relative; background: linear-gradient(145deg, var(--glass), color-mix(in srgb, var(--glass) 70%, transparent)); border: 1px solid var(--line); border-radius: 16px; padding: 18px; overflow: hidden; transition: transform .35s var(--ease), border-color .2s, box-shadow .35s; }
+  .card::after { content: ""; position: absolute; inset: 0; background: radial-gradient(360px circle at var(--gx, 50%) var(--gy, 0%), var(--accent-soft), transparent 60%); opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .card:hover { border-color: var(--line-2); box-shadow: 0 20px 50px rgba(0, 0, 0, .26); }
+  .card:hover::after { opacity: 1; }
+  .card .ico { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: var(--accent-soft); border: 1px solid var(--line); color: var(--accent); margin-bottom: 12px; }
+  .card h3 { margin: 0 0 6px; font-size: 15px; font-weight: 640; }
+  .card p { margin: 0; color: var(--text-2); font-size: 13.5px; }
+  .card code, .pill code { color: var(--accent); font-family: "Cascadia Code", Consolas, ui-monospace, monospace; font-size: 12px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--glass); backdrop-filter: blur(16px); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-3); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; background: var(--soft); }
+  tr:last-child td { border-bottom: 0; }
+  td code { color: var(--accent); font-family: "Cascadia Code", Consolas, ui-monospace, monospace; font-size: 12px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+  .two > *, .motion-lab > * { min-width: 0; }
+  .pre-wrap { position: relative; }
+  pre { margin: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; background: color-mix(in srgb, var(--bg) 88%, #000); border: 1px solid var(--line); border-radius: 16px; padding: 18px; overflow-x: auto; font: 12.5px/1.7 "Cascadia Code", Consolas, ui-monospace, monospace; color: #d7d7e6; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
+  .pre-wrap pre { padding-top: 46px; }
+  [data-theme="light"] pre { background: #14172a; color: #e8eaff; }
+  pre .c { color: #7f88b3; }
+  pre .k { color: var(--accent-2); }
+  pre .s { color: var(--accent-3); }
+  .copy-btn { position: absolute; top: 10px; right: 10px; }
+  .motion-lab { display: grid; grid-template-columns: 1.05fr .95fr; gap: 18px; align-items: stretch; }
+  .lab-card { border: 1px solid var(--line); border-radius: 18px; background: var(--glass); backdrop-filter: blur(18px); padding: 16px; overflow: hidden; position: relative; }
+  .lab-card h3 { margin: 0 0 4px; font-size: 14px; }
+  .lab-card p { margin: 0 0 12px; color: var(--text-3); font-size: 12.5px; }
+  #lab-canvas { width: 100%; height: 230px; display: block; border-radius: 12px; background: color-mix(in srgb, var(--bg) 80%, transparent); border: 1px solid var(--line); }
+  .lab-stats { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .source-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .source { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--soft); color: var(--text-2); font-size: 12px; transition: transform .25s var(--ease), border-color .2s, color .2s, background .2s; }
+  .source:hover { color: var(--text); border-color: var(--line-2); background: var(--soft-2); transform: translateY(-2px); text-decoration: none; }
+  .source i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); flex: none; }
+  .source b { color: var(--text); font-weight: 560; }
+  .source span { color: var(--text-3); margin-left: auto; font-size: 10.5px; white-space: nowrap; }
+  .ease-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .ease { border: 1px solid var(--line); border-radius: 12px; padding: 9px; background: var(--soft); text-align: center; font-size: 10.5px; color: var(--text-3); }
+  .ease svg { width: 100%; height: 44px; display: block; margin-bottom: 4px; }
+  .ease path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 120; stroke-dashoffset: 0; animation: draw 2.4s var(--ease) infinite alternate; }
+  .ease:nth-child(2) path { animation-delay: .4s; stroke: var(--accent-2); }
+  .ease:nth-child(3) path { animation-delay: .8s; stroke: var(--accent-3); }
+  .palette { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; margin-top: 12px; }
+  .palette i { height: 22px; border-radius: 7px; display: block; opacity: .9; animation: palette 3.6s ease-in-out infinite; }
+  .palette i:nth-child(2n) { animation-delay: -1.2s; }
+  .palette i:nth-child(3n) { animation-delay: -2.1s; }
+  .reveal.in { animation: revealIn .8s var(--ease) backwards; animation-delay: calc(var(--i, 0) * 55ms); }
+  .stagger > * { transition-delay: calc(var(--i, 0) * 55ms); }
+  @keyframes revealIn { from { transform: translateY(12px); } to { transform: none; } }
+  footer { border-top: 1px solid var(--line); margin-top: 32px; padding: 24px 0 44px; color: var(--text-3); font-size: 12.5px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .ripple { position: fixed; z-index: 999; pointer-events: none; border-radius: 50%; background: radial-gradient(circle, var(--accent-soft), transparent 68%); transform: translate(-50%, -50%) scale(0); animation: ripple .6s var(--ease) forwards; mix-blend-mode: screen; }
+  @keyframes float { 0%, 100% { transform: translateY(0) rotate(-1deg); } 50% { transform: translateY(-6px) rotate(1deg); } }
+  @keyframes pulse { 0%, 100% { opacity: .55; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.12); } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes draw { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 120; } }
+  @keyframes palette { 0%, 100% { transform: scaleY(.75); opacity: .55; } 50% { transform: scaleY(1); opacity: 1; } }
+  @keyframes ripple { to { transform: translate(-50%, -50%) scale(1); opacity: 0; } }
+  @media (max-width: 920px) {
+    .hero { grid-template-columns: 1fr; padding-top: 40px; gap: 34px; }
+    .grid { grid-template-columns: 1fr 1fr; }
+    .two, .motion-lab { grid-template-columns: 1fr; }
+    .source-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    nav { display: none; }
+    .grid { grid-template-columns: 1fr; }
+    .mock-body { grid-template-columns: 70px 1fr; }
+    .float-chip { display: none; }
+    .section-head { flex-direction: column; align-items: flex-start; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+    #aurora { display: none; }
+    .reveal { opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<canvas id="aurora" aria-hidden="true"></canvas>
+<div class="wrap">
+  <header>
+    <div class="head-in">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 512 512"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4b5ff"/><stop offset="1" stop-color="#6c5ce7"/></linearGradient></defs><path d="M196 132h56v196h112v52H196z" fill="url(#lg)"/><path d="M330 150l14 34 34 14-34 14-14 34-14-34-34-14 34-14z" fill="#e4dcff"/></svg>
+        </span>
+        <span>Luci<span style="color:var(--accent)">Studio</span></span>
+      </a>
+      <nav>
+        <a href="#interface">Interface</a>
+        <a href="#components">Components</a>
+        <a href="#agents">Agents</a>
+        <a href="#motion">Motion stack</a>
+        <a href="#quickstart">Quick start</a>
+      </nav>
+      <div class="head-actions">
+        <button class="icon-btn" id="theme-btn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+        <a class="btn sm" href="https://github.com/huda044/LuciStudio">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div>
+        <span class="eyebrow"><span class="dot"></span>Windows desktop integration</span>
+        <h1>Local AI and Roblox Studio, <span class="grad">on your machine.</span></h1>
+        <p class="lead">
+          LuciStudio connects a local Qwen model, your own Claude Code / Codex / Antigravity CLIs
+          with custom endpoints, and a read-only Roblox Studio snapshot — without sending your
+          workspace to a hosted service. Now with a refined glass interface, expressive motion
+          and a calmer dark/light workspace.
+        </p>
+        <div class="actions">
+          <a class="btn primary" href="#quickstart">Get started</a>
+          <a class="btn" href="#interface">Explore the interface</a>
+          <a class="btn" href="https://github.com/huda044/LuciStudio">View on GitHub</a>
+        </div>
+        <p class="note">
+          <span class="pill warn">Desktop app</span>
+          <span>This page is a static overview. The real workspace runs as <b>LuciStudio.exe</b> on Windows;
+          the native shell, Qwen weights and local credentials are not part of this repository.</span>
+        </p>
+      </div>
+      <div class="mock-wrap">
+        <div class="mock" id="mock" aria-hidden="true">
+          <div class="mock-bar">
+            <span class="dots"><i></i><i></i><i></i></span>
+            <span class="title">LuciStudio · agent workspace</span>
+          </div>
+          <div class="mock-body">
+            <div class="mock-side"><i class="on"></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="mock-main">
+              <div class="mock-msg">Add a coin pickup system with a leaderstats counter.</div>
+              <div class="mock-card">
+                <div class="h"><b></b>agent / reply</div>
+                <div class="b"><span class="mock-line a"></span><span class="mock-line c"></span><span class="mock-line b"></span></div>
+              </div>
+              <div class="mock-card">
+                <div class="h"><b></b>tool / run command</div>
+                <div class="b"><span class="mock-line c"></span><span class="mock-line a"></span></div>
+              </div>
+              <div class="mock-composer"><span></span><b>↑</b></div>
+            </div>
+          </div>
+        </div>
+        <div class="float-chip a"><span class="dot"></span>Claude Code · running</div>
+        <div class="float-chip b"><span class="dot"></span>Studio snapshot · read only</div>
+      </div>
+    </section>
+
+    <section id="interface" class="reveal">
+      <div class="section-head">
+        <div>
+          <h2>A calmer, brighter workspace</h2>
+          <p class="sub">The desktop UI now ships with a glass and aurora skin: animated ambient canvas, spring-like hover, 3D depth, staggered timeline motion, and polished light/dark themes that follow your accent.</p>
+        </div>
+        <span class="pill ok">Injected into the desktop bundle</span>
+      </div>
+      <div class="grid stagger">
+        <div class="card tilt reveal" style="--i:0">
+          <div class="ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></div>
+          <h3>Layered aurora</h3>
+          <p>A canvas mesh of drifting blobs and constellation lines sits behind the glass surfaces, with a pointer spotlight that follows your cursor.</p>
+        </div>
+        <div class="card tilt reveal" style="--i:1">
+          <div class="ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M7 9h10M7 13h6"/></svg></div>
+          <h3>Expressive feedback</h3>
+          <p>Ripples, glow, lift and scene transitions give every click, tool call and thread switch a responsive, tactile answer.</p>
+        </div>
+        <div class="card tilt reveal" style="--i:2">
+          <div class="ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 17c4-9 12-9 16 0"/><circle cx="12" cy="12" r="2"/></svg></div>
+          <h3>Motion with restraint</h3>
+          <p>Custom easing curves, staggered entrances and hover depth — all with a reduced-motion path that turns animation off.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="components" class="reveal">
+      <div class="section-head">
+        <div>
+          <h2>What is in the repository</h2>
+          <p class="sub">Small, auditable pieces that patch and connect the existing desktop app.</p>
+        </div>
+      </div>
+      <div class="grid stagger">
+        <div class="card reveal" style="--i:0">
+          <h3>agent-bridge.cjs</h3>
+          <p>Localhost CLI bridge on port 49353. <code>POST /chat</code>, <code>POST /probe</code>, <code>POST /agent</code> (streamed Claude Code, Codex and Antigravity workspace agent with skills, AGENTS.md/CLAUDE.md context, checkpoints, permissions and Roblox Studio MCP approvals), <code>POST /skills</code>, <code>POST /workspace-file</code>, <code>GET /health</code>. Session-only keys.</p>
+        </div>
+        <div class="card reveal" style="--i:1">
+          <h3>cli-ui.cjs</h3>
+          <p>Settings &gt; Agent UI patch: CLI picker, base URL, model ID, session-only API key, <b>Test endpoint</b>, dirty-state indicator, workspace folder and <b>Agent mode</b> for Claude Code, Codex and Antigravity, plus Codex sandbox, Antigravity mode, Permission mode, Studio MCP toggle, slash-command and skill picker, prompt templates with save/edit/delete and import/export, <code>@</code> file mentions, Allow/Deny approval bar, per-thread checkpoints with per-file restore, <b>Roll back</b>, remembered Studio MCP approvals, the Thread context panel with per-thread workspace picker, the inspector Files tab for browsing, content search, pinning and editing workspace files, and thread export/import (Markdown + JSON).</p>
+        </div>
+        <div class="card reveal" style="--i:2">
+          <h3>ui-overhaul.js</h3>
+          <p>Runtime UI skin injected by <code>desktop.cjs</code>: glass surfaces, aurora canvas, pointer spotlight, 3D tilt, ripple feedback, staggered timeline entrances and light/dark theme-aware tokens.</p>
+        </div>
+        <div class="card reveal" style="--i:3">
+          <h3>mcp-probe.cjs</h3>
+          <p>Read-only Roblox Studio snapshots on port 49352: place name, ID, mode and direct-child counts only. Never edits or runs Luau.</p>
+        </div>
+        <div class="card reveal" style="--i:4">
+          <h3>inference.ps1</h3>
+          <p>Starts Qwen locally on port 49351, manages both bridges, verifies the model hash and cleans up on exit.</p>
+        </div>
+        <div class="card reveal" style="--i:5">
+          <h3>desktop.cjs</h3>
+          <p>Patches the embedded UI in an existing <code>LuciStudio.exe</code>. Backs up first, validates anchors and rolls back on failure.</p>
+        </div>
+        <div class="card reveal" style="--i:6">
+          <h3>skills/</h3>
+          <p>Curated Roblox Studio skill library (30 SKILL.md skills, MIT packs) with provenance and a routing skill. Agent runs load the library index and active skills automatically.</p>
+        </div>
+        <div class="card reveal" style="--i:7">
+          <h3>tests/</h3>
+          <p>Unit tests runnable anywhere with Node 20+: endpoint normalization, agent validation, streaming event normalization, permissions, checkpoints, skills context and Studio MCP configuration.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="agents" class="reveal">
+      <div class="section-head">
+        <div>
+          <h2>Agents: original CLIs, custom endpoints</h2>
+          <p class="sub">The agent brain is always the original CLI you installed. Only the endpoint and API key are custom. Agent mode streams tools, files and sessions into one timeline.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>CLI</th><th>Protocol</th><th>Base URL example</th><th>Agent mode</th><th>Notes</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Claude Code</td>
+              <td>Anthropic-compatible</td>
+              <td><code>https://api.anthropic.com</code></td>
+              <td><span class="pill ok">workspace + tools</span></td>
+              <td>Appends <code>/v1/messages</code>; a pasted <code>/v1</code> or <code>/v1/messages</code> suffix is stripped.</td>
+            </tr>
+            <tr>
+              <td>Codex</td>
+              <td>OpenAI Responses-compatible</td>
+              <td><code>https://api.openai.com/v1</code></td>
+              <td><span class="pill ok">JSONL + sandbox</span></td>
+              <td>Needs the Responses API; a chat-completions-only endpoint is not enough. Sandbox: read-only, workspace-write, danger-full-access.</td>
+            </tr>
+            <tr>
+              <td>Antigravity</td>
+              <td>Gemini-compatible</td>
+              <td><code>https://generativelanguage.googleapis.com</code></td>
+              <td><span class="pill ok">stream-json + plan/execute</span></td>
+              <td>A pasted <code>/v1beta</code> suffix is stripped. Missing flags are reported clearly with an <code>agy update</code> hint.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="motion" class="reveal">
+      <div class="section-head">
+        <div>
+          <h2>Motion stack &amp; interaction study</h2>
+          <p class="sub">Fourteen open-source animation, canvas and expressive-UI projects informed this overhaul. The page and desktop skin use lightweight vanilla primitives inspired by them — no runtime dependency on any of them.</p>
+        </div>
+        <span class="pill">14 references</span>
+      </div>
+      <div class="motion-lab">
+        <div class="lab-card tilt reveal">
+          <h3>Live motion lab</h3>
+          <p>Canvas layer: drifting points, link lines and orbiting curves. Easing panel: cubic, spring and stepped curves. Palette strip: quantized accent swatches.</p>
+          <canvas id="lab-canvas" aria-label="Animated motion lab canvas"></canvas>
+          <div class="lab-stats">
+            <span class="pill ok">two.js / konva canvas</span>
+            <span class="pill">motion spring</span>
+            <span class="pill">anime stagger</span>
+            <span class="pill">lottie-like vector</span>
+          </div>
+        </div>
+        <div class="lab-card reveal">
+          <h3>Easing &amp; palette</h3>
+          <p>Mathematical easing and smooth interpolation, rendered as curves and quantized color bands.</p>
+          <div class="ease-row">
+            <div class="ease"><svg viewBox="0 0 100 44"><path d="M4 40 C 24 40, 28 4, 96 4"/></svg>ease-out-expo</div>
+            <div class="ease"><svg viewBox="0 0 100 44"><path d="M4 40 C 40 40, 42 4, 96 4"/></svg>spring-like</div>
+            <div class="ease"><svg viewBox="0 0 100 44"><path d="M4 40 C 58 40, 66 4, 96 4"/></svg>manim sweep</div>
+          </div>
+          <div class="palette" aria-hidden="true">
+            <i style="background:#a493ec"></i><i style="background:#8b7cf6"></i><i style="background:#6c5ce7"></i><i style="background:#5ee7ff"></i><i style="background:#38bdf8"></i><i style="background:#ff7ad9"></i><i style="background:#f472b6"></i><i style="background:#fbbf24"></i>
+          </div>
+          <div class="source-grid" style="margin-top:14px">
+            <a class="source" href="https://github.com/flohoeller/affectui" target="_blank" rel="noopener"><i></i><b>affectui</b><span>expressive feedback</span></a>
+            <a class="source" href="https://github.com/remotion-dev/skills" target="_blank" rel="noopener"><i></i><b>remotion skills</b><span>sequence timing</span></a>
+            <a class="source" href="https://github.com/motiondivision/motion" target="_blank" rel="noopener"><i></i><b>motion</b><span>spring gestures</span></a>
+            <a class="source" href="https://github.com/airbnb/lottie-web" target="_blank" rel="noopener"><i></i><b>lottie-web</b><span>vector micro-motion</span></a>
+            <a class="source" href="https://github.com/juliangarnier/anime" target="_blank" rel="noopener"><i></i><b>anime</b><span>stagger timelines</span></a>
+            <a class="source" href="https://github.com/motion-canvas/motion-canvas" target="_blank" rel="noopener"><i></i><b>motion-canvas</b><span>scene transitions</span></a>
+            <a class="source" href="https://github.com/ManimCommunity/manim" target="_blank" rel="noopener"><i></i><b>manim</b><span>easing curves</span></a>
+            <a class="source" href="https://github.com/jonobr1/two.js" target="_blank" rel="noopener"><i></i><b>two.js</b><span>2D canvas layer</span></a>
+            <a class="source" href="https://github.com/konvajs/konva" target="_blank" rel="noopener"><i></i><b>konva</b><span>layered stage</span></a>
+            <a class="source" href="https://github.com/CreateJS/TweenJS" target="_blank" rel="noopener"><i></i><b>TweenJS</b><span>chained tweens</span></a>
+            <a class="source" href="https://github.com/lume/lume" target="_blank" rel="noopener"><i></i><b>lume</b><span>3D depth &amp; light</span></a>
+            <a class="source" href="https://github.com/mattdesl/gifenc" target="_blank" rel="noopener"><i></i><b>gifenc</b><span>palette quantize</span></a>
+            <a class="source" href="https://github.com/jeremyckahn/shifty" target="_blank" rel="noopener"><i></i><b>shifty</b><span>tween engine</span></a>
+            <a class="source" href="https://github.com/franciscop/ola" target="_blank" rel="noopener"><i></i><b>ola</b><span>smooth interpolation</span></a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="reveal">
+      <div class="section-head">
+        <div>
+          <h2>Quick start</h2>
+          <p class="sub">Requires Windows, Node.js 20+, PowerShell and a compatible local LuciStudio installation.</p>
+        </div>
+      </div>
+      <div class="two">
+        <div class="pre-wrap">
+          <button class="btn sm copy-btn" id="copy-btn" type="button">Copy</button>
+          <pre id="quick-code"><span class="c"># validate bridge + syntax (no CLIs required)</span>
+<span class="k">npm</span> run check
+
+<span class="c"># unit tests (endpoint normalization/validation)</span>
+<span class="k">npm</span> test
+
+<span class="c"># verify the unpatched baseline, writes nothing</span>
+<span class="k">node</span> .\desktop.cjs --check-baseline
+
+<span class="c"># patch the embedded UI (backs up first)</span>
+<span class="k">node</span> .\desktop.cjs
+
+<span class="c"># verify the patched exe matches src/</span>
+<span class="k">node</span> .\desktop.cjs --check
+
+<span class="c"># launch local Qwen + bridges + LuciStudio</span>
+<span class="k">powershell</span> -NoProfile -ExecutionPolicy RemoteSigned -File .\inference.ps1</pre>
+        </div>
+        <div>
+          <div class="card" style="margin-bottom:14px">
+            <h3>Local environment</h3>
+            <p>The launcher expects <code>LuciStudio.exe</code> next to it, the Qwen model and
+            <code>llama-server.exe</code> under <code>%LOCALAPPDATA%\LuciStudio\inference</code>, and
+            Roblox Studio's official MCP launcher at <code>%LOCALAPPDATA%\Roblox\mcp.bat</code>.</p>
+          </div>
+          <div class="card">
+            <h3>Privacy model</h3>
+            <p>API keys stay in memory for the session and are never written to disk. Endpoints must be
+            HTTPS or loopback. Studio snapshot data is treated as untrusted data in prompts.</p>
+          </div>
+          <div class="card" style="margin-top:14px">
+            <h3>Interface tokens</h3>
+            <p>The new skin respects <code>prefers-reduced-motion</code>, the app's dark/light theme and every
+            accent preset (iris, ember, tide, moss, mono). All motion is local vanilla CSS/Canvas — no CDN.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>LuciStudio — Windows desktop integration source and generated frontend assets.</span>
+    <span><a href="README.md">README</a> · <a href="https://github.com/huda044/LuciStudio">GitHub</a> · motion study with 14 open-source references</span>
+  </footer>
+</div>
+<script>
+(function(){
+  const root=document.documentElement;
+  const reduce=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const saved=localStorage.getItem('luci-overview-theme');
+  if(saved==='light')root.setAttribute('data-theme','light');
+  const themeBtn=document.getElementById('theme-btn');
+  if(themeBtn){
+    themeBtn.addEventListener('click',()=>{
+      const light=root.getAttribute('data-theme')==='light';
+      root.setAttribute('data-theme',light?'dark':'light');
+      try{localStorage.setItem('luci-overview-theme',light?'dark':'light')}catch{}
+      if(window.__refreshAurora)window.__refreshAurora();
+    });
+  }
+  const progress=document.getElementById('progress');
+  addEventListener('scroll',()=>{
+    const h=document.documentElement.scrollHeight-innerHeight;
+    if(progress)progress.style.width=(h>0?Math.min(100,scrollY/h*100):0)+'%';
+  },{passive:true});
+  let lx=innerWidth*.3,ly=innerHeight*.2,raf=0;
+  const frame=()=>{raf=0;root.style.setProperty('--mx',(lx/(innerWidth||1)*100).toFixed(1)+'%');root.style.setProperty('--my',(ly/(innerHeight||1)*100).toFixed(1)+'%')};
+  addEventListener('pointermove',e=>{lx=e.clientX;ly=e.clientY;if(!raf)raf=requestAnimationFrame(frame)},{passive:true});
+  document.addEventListener('pointerdown',e=>{
+    if(reduce)return;const t=e.target&&e.target.closest?e.target.closest('.btn,.icon-btn,.source,.card'):null;if(!t)return;
+    const r=t.getBoundingClientRect(),d=Math.max(r.width,r.height)*1.8,s=document.createElement('span');s.className='ripple';s.style.left=e.clientX+'px';s.style.top=e.clientY+'px';s.style.width=d+'px';s.style.height=d+'px';document.body.appendChild(s);setTimeout(()=>s.remove(),680);
+  },{passive:true});
+  const mock=document.getElementById('mock');
+  document.addEventListener('pointermove',e=>{
+    if(reduce)return;
+    const card=e.target&&e.target.closest?e.target.closest('.tilt'):null;
+    if(card){const r=card.getBoundingClientRect(),x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;card.style.setProperty('--gx',((x+.5)*100)+'%');card.style.setProperty('--gy',((y+.5)*100)+'%');card.style.transform=`perspective(1000px) rotateX(${(-y*5).toFixed(2)}deg) rotateY(${(x*6).toFixed(2)}deg) translateY(-2px)`;}
+    if(mock){const r=mock.getBoundingClientRect();if(e.clientX>=r.left-60&&e.clientX<=r.right+60&&e.clientY>=r.top-60&&e.clientY<=r.bottom+60){const x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;mock.style.setProperty('--tx',(4-y*6).toFixed(2)+'deg');mock.style.setProperty('--ty',(-5+x*7).toFixed(2)+'deg')}}
+  },{passive:true});
+  document.addEventListener('pointerout',e=>{
+    const card=e.target&&e.target.closest?e.target.closest('.tilt'):null;
+    if(card&&(!e.relatedTarget||!card.contains(e.relatedTarget))){card.style.transform='';}
+  },true);
+  document.addEventListener('pointerleave',()=>{if(mock){mock.style.setProperty('--tx','4deg');mock.style.setProperty('--ty','-5deg')}},true);
+  const io='IntersectionObserver' in window?new IntersectionObserver(entries=>{for(const en of entries)if(en.isIntersecting){en.target.classList.add('in');io.unobserve(en.target)}},{threshold:.12}):null;
+  if(io)document.querySelectorAll('.reveal').forEach(el=>io.observe(el));else document.querySelectorAll('.reveal').forEach(el=>el.classList.add('in'));
+  const copyBtn=document.getElementById('copy-btn'),code=document.getElementById('quick-code');
+  if(copyBtn&&code)copyBtn.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code.innerText);copyBtn.textContent='Copied';setTimeout(()=>copyBtn.textContent='Copy',1500)}catch{copyBtn.textContent='Select text';setTimeout(()=>copyBtn.textContent='Copy',1500)}});
+  const cv=document.getElementById('aurora'),lab=document.getElementById('lab-canvas');
+  const cache=new Map();
+  const rgb=h=>{if(cache.has(h))return cache.get(h);let v=String(h||'').trim().replace('#','');if(v.length===3)v=v.split('').map(c=>c+c).join('');const n=parseInt(v,16),out=Number.isNaN(n)?'164,147,236':`${n>>16&255},${n>>8&255},${n&255}`;cache.set(h,out);return out};
+  const readColors=()=>{const s=getComputedStyle(root);const a=s.getPropertyValue('--accent').trim()||'#a493ec';return [a,s.getPropertyValue('--accent-2').trim()||'#5ee7ff',s.getPropertyValue('--accent-3').trim()||'#ff7ad9']};
+  let colors=readColors();window.__refreshAurora=()=>{colors=readColors();cache.clear();if(cv)cv.style.opacity=root.getAttribute('data-theme')==='light'?'.4':'.8'};
+  window.__refreshAurora();
+  if(!reduce&&cv){
+    const ctx=cv.getContext('2d');let W=0,H=0,dpr=1;
+    const resize=()=>{dpr=Math.min(devicePixelRatio||1,1.5);W=innerWidth;H=innerHeight;cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';ctx.setTransform(dpr,0,0,dpr,0,0)};
+    resize();addEventListener('resize',resize);
+    const rand=(a,b)=>a+Math.random()*(b-a),pts=Array.from({length:26},()=>({x:rand(0,innerWidth),y:rand(0,innerHeight),vx:rand(-.12,.12),vy:rand(-.1,.1),r:rand(.6,2.2),p:rand(0,6.28)}));
+    const blobs=[[.18,.22,.46,0],[.84,.16,.4,1],[.55,.88,.52,2]];
+    const draw=t=>{ctx.clearRect(0,0,W,H);const light=root.getAttribute('data-theme')==='light';for(const b of blobs){const x=(b[0]+Math.sin(t*.00007+b[3])*.06)*W,y=(b[1]+Math.cos(t*.00009+b[3])*.06)*H,r=b[2]*Math.max(W,H),g=ctx.createRadialGradient(x,y,0,x,y,r),c=rgb(colors[b[3]]);g.addColorStop(0,`rgba(${c},${light?.14:.22})`);g.addColorStop(.55,`rgba(${c},${light?.04:.07})`);g.addColorStop(1,`rgba(${c},0)`);ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r,0,6.283);ctx.fill()}ctx.globalCompositeOperation=light?'source-over':'lighter';for(const p of pts){p.x+=p.vx;p.y+=p.vy;p.p+=.01;if(p.x<-20)p.x=W+20;if(p.x>W+20)p.x=-20;if(p.y<-20)p.y=H+20;if(p.y>H+20)p.y=-20;const a=(.2+.2*Math.sin(p.p))*(light?.5:1),c=rgb(colors[0]);ctx.fillStyle=`rgba(${c},${a})`;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.283);ctx.fill()}for(let i=0;i<pts.length;i++)for(let j=i+1;j<pts.length;j++){const a=pts[i],b=pts[j],dx=a.x-b.x,dy=a.y-b.y,d=dx*dx+dy*dy;if(d<14400){ctx.strokeStyle=`rgba(${rgb(colors[1])},${(1-d/14400)*.12*(light?.5:1)})`;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()}}ctx.globalCompositeOperation='source-over'};
+    const loop=t=>{if(!document.hidden)draw(t);requestAnimationFrame(loop)};draw(performance.now());requestAnimationFrame(loop);
+  }
+  if(lab&&!reduce){
+    const lctx=lab.getContext('2d');let LW=0,LH=0,ldpr=1;
+    const lresize=()=>{ldpr=Math.min(devicePixelRatio||1,1.5);LW=lab.clientWidth;LH=lab.clientHeight;lab.width=LW*ldpr;lab.height=LH*ldpr;lctx.setTransform(ldpr,0,0,ldpr,0,0)};
+    lresize();addEventListener('resize',lresize);
+    const ease=t=>1-Math.pow(1-t,4),easeIn=t=>t*t*t,spring=t=>1-Math.exp(-6*t)*Math.cos(12*t);
+    const lloop=t=>{
+      lctx.clearRect(0,0,LW,LH);const g=lctx.createLinearGradient(0,0,LW,LH);g.addColorStop(0,'rgba(164,147,236,.12)');g.addColorStop(1,'rgba(94,231,255,.05)');lctx.fillStyle=g;lctx.fillRect(0,0,LW,LH);
+      lctx.lineWidth=1.4;const drawCurve=(fn,color,off)=>{lctx.strokeStyle=color;lctx.beginPath();for(let x=0;x<=LW;x+=3){const u=x/LW,y=LH-12-(LH-24)*fn(u);x?lctx.lineTo(x,y):lctx.moveTo(x,y)}lctx.stroke();const u=(t*.00022+off)%1,px=u*LW,py=LH-12-(LH-24)*fn(u);lctx.fillStyle=color;lctx.beginPath();lctx.arc(px,py,4,0,6.283);lctx.fill();lctx.globalAlpha=.35;lctx.beginPath();lctx.arc(px,py,10,0,6.283);lctx.fill();lctx.globalAlpha=1};
+      drawCurve(ease,'rgba(164,147,236,.95)',0);drawCurve(easeIn,'rgba(94,231,255,.9)',.33);drawCurve(spring,'rgba(255,122,217,.9)',.66);
+      const cx=LW*.5,cy=LH*.5;for(let i=0;i<3;i++){const a=t*.0006+i*2.094,r=34+i*16;const x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r;lctx.fillStyle=i===0?'rgba(164,147,236,.8)':i===1?'rgba(94,231,255,.75)':'rgba(255,122,217,.75)';lctx.beginPath();lctx.arc(x,y,2.2,0,6.283);lctx.fill();lctx.strokeStyle='rgba(148,163,255,.12)';lctx.beginPath();lctx.arc(cx,cy,r,0,6.283);lctx.stroke()}
+      requestAnimationFrame(lloop);
+    };lloop(performance.now());
+  }
+})();
+</script>
+</body>
+</html>

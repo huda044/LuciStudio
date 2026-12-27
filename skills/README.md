@@ -27,9 +27,13 @@ questions; they update with Studio itself. Docs: https://create.roblox.com/docs/
 
 ## Using these skills with the original CLIs
 
-LuciStudio's in-app CLI chat is text-only and does not load skills. To use this
-library with the full agent brain, run the original CLI in your game project
-folder and copy or link the skills where that CLI looks:
+LuciStudio's Agent mode loads this library automatically: the bridge adds the
+library index, `lucistudio-roblox` routing skill and the full text of skills
+active for the thread (chosen from the composer `/` picker or `/skill <name>`)
+to the prompt, together with the project's `AGENTS.md` / `CLAUDE.md`. Text-only
+CLI chat and Qwen chat do not load skill files. To use the same library with
+standalone CLIs in your game project folder, copy or link the skills where that
+CLI looks:
 
 ```powershell
 # Claude Code (project-local)

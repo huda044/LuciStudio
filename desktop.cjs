@@ -16,11 +16,31 @@ function check(b){
   const js=unpack(b,entry).toString();
   assert(js.includes('var jC={studio:')&&js.includes('studioSnapshot()')&&js.includes('Read only - '));
   assert(js.includes('CLI API key (session only)')&&!js.includes('49353/config')&&js.includes('CLI setup'));
+  assert(js.includes('Agent mode (Claude Code with tools enabled)')&&js.includes('Workspace folder')&&js.includes('lu.cli.agent.sessions'));
+  assert(js.includes('Codex sandbox')&&js.includes('danger-full-access')&&js.includes('Agent mode (Codex with sandboxed tools enabled)'));
+  assert(js.includes('Antigravity mode')&&js.includes('Agent mode (Antigravity with plan/execute modes)'));
+  assert(js.includes('Permission mode')&&js.includes('luci-approval'));
+  assert(js.includes('luci-checkpoints')&&js.includes('checkpoint-rollback')&&js.includes('Roll back'));
+  assert(js.includes('checkpoint-restore')&&js.includes('Partially restored'));
+  assert(js.includes('luci-context')&&js.includes('cliSlashCommands')&&js.includes('loadAgentMeta'));
+  assert(js.includes('Roblox Studio MCP (ask before every Studio tool)')&&js.includes('Thread context'));
+  assert(js.includes('luci-mention-menu')&&js.includes('workspace-files')&&js.includes('luciThreadFilesKey'));
+  assert(js.includes('Allow for this thread')&&js.includes('agent-remembered')&&js.includes('mcpAllowed'));
+  assert(js.includes('luciExportThread')&&js.includes('lucistudio-thread-export')&&js.includes('Export thread as Markdown report and JSON bundle'));
+  assert(js.includes('luciImportThread')&&js.includes('Import a thread export JSON bundle')&&js.includes('luciImportedCheckpointsKey'));
+  assert(js.includes('lu.prompt.templates')&&js.includes('luciTemplateTools')&&js.includes('luci-tpl-editor')&&js.includes("kind==='tpl'"));
+  assert(js.includes('lucistudio-prompt-templates')&&js.includes('luciTplCommitImport')&&js.includes('luci-tpl-import-choice'));
+  assert(js.includes('lu.cli.thread.workspaces')&&js.includes('luciThreadWorkspaceGet')&&js.includes('luci-ctx-ws-form'));
+  assert(js.includes('LuciWorkspaceFilesPanel')&&js.includes('luci-wf-pane')&&js.includes('workspace-file'));
+  assert(js.includes('workspace-search')&&js.includes('luci-wf-result')&&js.includes('luciWfFillSnippet'));
+  assert(js.includes('workspace-write')&&js.includes('luci-wf-editor')&&js.includes('luci-wf-save-err'));
+  assert(js.includes('lu.cli.thread.pins')&&js.includes('luci-wf-pinned')&&js.includes('luciThreadPinsGet'));
   assert(js.includes('Ask Qwen')&&js.includes('luci-qwen-coder'));
   assert(!b.includes('127.0.0.1:8787')&&!js.includes("state:'ok'"));
   assert(!/Nuansa|Discord|Sign in to LuciStudio|account verification|label:`Roblox accounts`|Luci Router/.test(js));
   assert(!/LUCI-PROBE|TestAgent \(preview\)|if\(Fi&&0\)|__samples\/shot.jpg/.test(js));
   assert(js.includes('luciDesktopMode')&&js.includes('data:image/svg+xml;base64,'));
+  assert(js.includes('__luciOverhaul')&&js.includes('luci-aurora'));
   console.log('PASS: 22 desktop assets; native mode, inline artwork, no demo threads or debug banner');
 }
 // A baseline is the ORIGINAL embedded frontend. The src/ asset in this repo is
@@ -163,7 +183,7 @@ replace('let fn=()=>{let e=z,t=ax.get().trim();if(!e||!t)return;',`const askLoca
    Gt(id,{t:'update',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'**Qwen Local**\\n\\n'+answer.trim()}}});
    if(data.choices[0].finish_reason==='length')Gt(id,{t:'notice',tone:'info',text:'Reply limit reached. Ask Qwen to continue.'});
  }catch(err){
-   const msg=stop.signal.aborted?(stop.signal.reason==='timeout'?'Qwen timed out.':'Qwen stopped.'):!sent||err instanceof TypeError?'Local AI unavailable. Run LuciStudio AI.cmd.':err.message;
+   const msg=stop.signal.aborted?(stop.signal.reason==='timeout'?'Qwen timed out.':'Qwen stopped.'):!sent||err instanceof TypeError?'Local AI unavailable. Run inference.ps1.':err.message;
    if(!sent&&!stop.signal.aborted)setLocalReady(false);
    if(sent)Gt(id,{t:'notice',tone:'error',text:msg});else Ut(msg,'err');
  }finally{clearTimeout(timer);job.current=null;ve(v=>({...v,[id]:false}))}
@@ -174,7 +194,7 @@ replace('onSend:fn,onStop:En,','onSend:fn,onStop:En,onLocal:askLocal,localReady,
 replace('busy:Gn,localNote:!Vn,disabled:!z','busy:Gn,localNote:!Vn,disabled:job.current?.id===z||!z');
 replace('children:`Local note \u00b7 no AI`','children:`Note`');
 replace('e.voice&&(0,$.jsx)(`button`,{className:`mic-btn','!e.busy&&(0,$.jsx)(`button`,{className:`btn sm ${e.localReady?"primary":""}`,title:`Qwen Local - text only - 127.0.0.1:49351`,disabled:!S||e.localBusy,onClick:e.onLocal,children:`Ask Qwen`}),e.voice&&(0,$.jsx)(`button`,{className:`mic-btn');
-replace('`Save notes to this thread while the agent is offline. Notes do not run commands or edit your place.`','localReady?`Ask Qwen for local text chat. Enter saves a note. Neither action edits Studio.`:`Enter saves a note. Run LuciStudio AI.cmd for local Qwen chat.`');
+replace('`Save notes to this thread while the agent is offline. Notes do not run commands or edit your place.`','localReady?`Ask Qwen for local text chat. Enter saves a note. Neither action edits Studio.`:`Enter saves a note. Run inference.ps1 for local Qwen chat.`');
 replace('`Write a local note\u2026`','`Write a note or ask Qwen\u2026`');
 replace('if(t.text.startsWith("Local note \u00b7 "))break;','if(t.text.startsWith("Local note \u00b7 ")||t.text.startsWith("Qwen: "))break;');
 
@@ -241,6 +261,7 @@ replace('const history=we.current[id],pairs=[];',`let context='No live Studio in
 replace('No tools or Studio access. Never claim you ran anything.\'','Read only; no editing tools. Never claim you ran code. \'+context');
 
 require('./cli-ui.cjs')({replace,range});
+require('./ui-overhaul.cjs')({replace});
 const compressed=z.brotliCompressSync(Buffer.from(js),{params:{[z.constants.BROTLI_PARAM_QUALITY]:11}});
 assert(compressed.length<=353300,'UI exceeds desktop asset space');
 if(compressed.length>size)assert(image.subarray(start+size,start+compressed.length).every(x=>x===0));

@@ -6,6 +6,7 @@ backup/
 *.tmp
 *.log
 node_modules/
+dist/
 src/__samples/
 src/updates/
 server.js
