@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {normalizeEndpoint,validate,validateAgent,normalizeClaudeEvent,normalizeCodexEvent,normalizeAgyEvent,agentCommand,codexAgentCommand,agyAgentCommand,agyMissingFlag,decidePermission,workspaceCheck,hookTool,formatHookOutput,prepareAgyHooks,restoreAgyHooks,prepareCodexHooks,startCheckpoint,finalizeCheckpoint,listCheckpoints,rollbackCheckpoint,restoreCheckpointFiles,diffBuffers,diffOps,threadIdValue,parseSkillDocument,loadVendoredSkills,vendoredSkillMeta,readProjectInstructions,buildAgentContext,augmentAgentPrompt,studioMcpServer,studioMcpConfig,studioMcpInfo,studioMcpToolBase,studioMcpToolKind,mcpDisplayName,validateRememberedList,toolRemembered,emitAudit,validateMentionList,listWorkspacePaths,readWorkspaceFile,writeWorkspaceFile,searchWorkspaceFiles,readMentionedFiles,formatMentionText,STUDIO_MCP_SERVER,STUDIO_MCP_TOOLS,bins}=require('../agent-bridge.cjs');
+const {normalizeEndpoint,validate,validateAgent,normalizeClaudeEvent,normalizeCodexEvent,normalizeAgyEvent,agentCommand,codexAgentCommand,agyAgentCommand,agyMissingFlag,decidePermission,workspaceCheck,hookTool,formatHookOutput,prepareAgyHooks,restoreAgyHooks,prepareAgyMcpConfig,restoreAgyMcpConfig,prepareCodexHooks,startCheckpoint,finalizeCheckpoint,listCheckpoints,rollbackCheckpoint,restoreCheckpointFiles,diffBuffers,diffOps,threadIdValue,parseSkillDocument,loadVendoredSkills,vendoredSkillMeta,readProjectInstructions,buildAgentContext,augmentAgentPrompt,studioMcpServer,studioMcpConfig,studioMcpInfo,studioMcpToolBase,studioMcpToolKind,mcpDisplayName,validateRememberedList,toolRemembered,emitAudit,validateMentionList,listWorkspacePaths,readWorkspaceFile,writeWorkspaceFile,deleteWorkspaceFile,renameWorkspaceFile,createWorkspaceFile,createWorkspaceFolder,duplicateWorkspaceFile,searchWorkspaceFiles,readMentionedFiles,formatMentionText,STUDIO_MCP_SERVER,STUDIO_MCP_TOOLS,bins}=require('../agent-bridge.cjs');
 
 test('module loads without Windows env vars or CLIs installed',()=>{
   assert.deepEqual(Object.keys(bins).sort(),['antigravity','claude','codex']);
@@ -197,6 +197,7 @@ test('agyAgentCommand runs headless stream-json with plan/execute modes, resume,
     const settings=JSON.parse(exec.args[exec.args.indexOf('--settings')+1]);
     assert.equal(settings.modelProvider,'gemini');
     assert.equal(settings.customModelsConfig.customModels.luci.modelName,'gemini-api://gemini-2.5-flash');
+    assert.equal(settings.mcpServers,undefined);
     const plan=agyAgentCommand('gemini-2.5-flash','https://generativelanguage.googleapis.com','sk-test','conv-1','plan');
     assert.equal(plan.args[plan.args.indexOf('--mode')+1],'plan');
     assert.ok(!plan.args.includes('--dangerously-skip-permissions'));
@@ -342,6 +343,14 @@ test('decidePermission enforces read-only, ask, auto-edit and the workspace boun
 test('hook input/output adapters support Claude, Codex and Antigravity',()=>{
   assert.deepEqual(hookTool({tool_name:'Edit',tool_input:{file_path:'a'}}),{name:'Edit',input:{file_path:'a'}});
   assert.deepEqual(hookTool({toolCall:{name:'write_file',args:{Path:'a'}}}),{name:'write_file',input:{Path:'a'}});
+  const agyMcp=hookTool({toolCall:{name:'call_mcp_tool',args:{ServerName:'Roblox_Studio',ToolName:'script_read',Arguments:{Path:'a'}}}});
+  assert.equal(agyMcp.name,'mcp__Roblox_Studio__script_read');
+  assert.equal(agyMcp.originalName,'call_mcp_tool');
+  assert.equal(studioMcpToolBase(agyMcp.name),'script_read');
+  const ws=os.tmpdir();
+  assert.equal(decidePermission({provider:'antigravity',toolName:agyMcp.name,toolInput:agyMcp.input,workspace:ws,permission:'read-only'}).decision,'allow');
+  assert.equal(decidePermission({provider:'antigravity',toolName:agyMcp.name,toolInput:agyMcp.input,workspace:ws,permission:'ask'}).decision,'ask');
+  assert.equal(decidePermission({provider:'antigravity',toolName:agyMcp.name,toolInput:agyMcp.input,workspace:ws,permission:'ask',remembered:[agyMcp.name]}).decision,'allow');
   const claude=formatHookOutput('claude','allow','ok');
   assert.equal(claude.hookSpecificOutput.hookEventName,'PreToolUse');
   assert.equal(claude.hookSpecificOutput.permissionDecision,'allow');
@@ -373,6 +382,33 @@ test('prepareAgyHooks merges and restores workspace .agents/hooks.json',()=>{
     assert.ok(merged.__luci_permission);
     restoreAgyHooks(mergedState);
     assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),existing);
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('prepareAgyMcpConfig merges Roblox_Studio into workspace .agents/mcp_config.json and restores it',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-agy-mcp-'));
+  try{
+    const dir=path.join(workspace,'.agents'),file=path.join(dir,'mcp_config.json');
+    const entry={command:'cmd.exe',args:['/c','mcp.bat']};
+    const freshState=prepareAgyMcpConfig(workspace,{entry});
+    assert.ok(freshState);
+    const created=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.deepEqual(created.mcpServers.Roblox_Studio,entry);
+    restoreAgyMcpConfig(freshState);
+    assert.equal(fs.existsSync(file),false);
+    assert.equal(fs.existsSync(dir),false);
+
+    fs.mkdirSync(dir);
+    const existing={mcpServers:{other:{command:'node',args:['server.js']}},keep:true};
+    fs.writeFileSync(file,JSON.stringify(existing));
+    const mergedState=prepareAgyMcpConfig(workspace,{entry});
+    const merged=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.deepEqual(merged.mcpServers.other,existing.mcpServers.other);
+    assert.deepEqual(merged.mcpServers.Roblox_Studio,entry);
+    assert.equal(merged.keep,true);
+    restoreAgyMcpConfig(mergedState);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),existing);
+    assert.equal(prepareAgyMcpConfig(workspace,null),null);
   }finally{fs.rmSync(workspace,{recursive:true,force:true})}
 });
 
@@ -626,9 +662,10 @@ test('Studio MCP config connects for Claude, Codex and Antigravity and tools req
     assert.ok(codex.args.includes('mcp_servers.Roblox_Studio.command='+JSON.stringify(fake)));
     assert.ok(!codex.args.some(a=>a.includes('mcp_servers.Roblox_Studio.args=')));
 
-    const agy=agyAgentCommand('gemini-2.5-flash','https://generativelanguage.googleapis.com','sk-test',null,'execute','ask',config);
+    const agy=agyAgentCommand('gemini-2.5-flash','https://generativelanguage.googleapis.com','sk-test',null,'execute','ask');
     const agySettings=JSON.parse(agy.args[agy.args.indexOf('--settings')+1]);
-    assert.equal(agySettings.mcpServers.Roblox_Studio.command,fake);
+    assert.equal(agySettings.mcpServers,undefined);
+    assert.equal(agySettings.modelProvider,'gemini');
 
     const ws=os.tmpdir();
     const roRead=decidePermission({provider:'claude',toolName:'mcp__Roblox_Studio__script_read',toolInput:{},workspace:ws,permission:'read-only'});
@@ -819,12 +856,14 @@ test('workspace files panel reads files inside the workspace boundary with binar
   try{
     fs.mkdirSync(path.join(workspace,'src'),{recursive:true});
     fs.mkdirSync(path.join(workspace,'node_modules'));
+    fs.mkdirSync(path.join(workspace,'empty'));
     fs.writeFileSync(path.join(workspace,'src','a.luau'),'local x = 1\n');
     fs.writeFileSync(path.join(workspace,'big.txt'),'a'.repeat(70*1024));
     fs.writeFileSync(path.join(workspace,'bin.dat'),Buffer.from([0,1,2,3]));
     fs.writeFileSync(path.join(workspace,'node_modules','x.js'),'skip');
     const listed=listWorkspacePaths(workspace,true);
     assert.deepEqual(listed.files,['big.txt','bin.dat','src/a.luau']);
+    assert.deepEqual(listed.dirs,['empty','src']);
     const byPath=Object.fromEntries(listed.details.map(d=>[d.path,d]));
     assert.equal(byPath['big.txt'].oversized,true);
     assert.equal(byPath['bin.dat'].binary,true);
@@ -892,4 +931,161 @@ test('workspace file write saves UTF-8 text inside the workspace and rejects uns
     assert.throws(()=>writeWorkspaceFile(path.join(workspace,'missing-folder'),'a.txt','x'),/Workspace folder not found/);
     assert.equal(fs.readFileSync(path.join(workspace,'src','a.luau'),'utf8'),'print("saved")\nreturn 1\n');
   }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('workspace file delete removes files safely inside the workspace and rejects unsafe targets',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-wsdelete-'));
+  try{
+    fs.mkdirSync(path.join(workspace,'src'),{recursive:true});
+    fs.writeFileSync(path.join(workspace,'src','a.luau'),'local x = 1\n');
+    const deleted=deleteWorkspaceFile(workspace,'src/a.luau');
+    assert.equal(deleted.ok,true);
+    assert.equal(deleted.path,'src/a.luau');
+    assert.equal(fs.existsSync(path.join(workspace,'src','a.luau')),false);
+    assert.throws(()=>deleteWorkspaceFile(workspace,'src/a.luau'),/File not found/);
+    assert.throws(()=>deleteWorkspaceFile(workspace,'src'),/Not a file/);
+    assert.throws(()=>deleteWorkspaceFile(workspace,'../outside.txt'),/Invalid file path/);
+    assert.throws(()=>deleteWorkspaceFile(workspace,'missing/file.txt'),/File not found/);
+    assert.throws(()=>deleteWorkspaceFile(workspace,'src'),/Not a file/);
+    assert.throws(()=>deleteWorkspaceFile('relative','a.txt'),/absolute workspace/);
+    assert.throws(()=>deleteWorkspaceFile(path.join(workspace,'missing-folder'),'a.txt'),/Workspace folder not found/);
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('workspace file rename moves files safely inside the workspace and rejects conflicts',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-wsrename-'));
+  try{
+    fs.mkdirSync(path.join(workspace,'src'),{recursive:true});
+    fs.mkdirSync(path.join(workspace,'other'));
+    fs.writeFileSync(path.join(workspace,'src','a.luau'),'local x = 1\n');
+    fs.writeFileSync(path.join(workspace,'src','b.luau'),'local y = 2\n');
+    fs.writeFileSync(path.join(workspace,'outside.txt'),'keep\n');
+    const renamed=renameWorkspaceFile(workspace,'src/a.luau','other/moved.luau');
+    assert.equal(renamed.ok,true);
+    assert.equal(renamed.from,'src/a.luau');
+    assert.equal(renamed.path,'other/moved.luau');
+    assert.equal(fs.existsSync(path.join(workspace,'src','a.luau')),false);
+    assert.equal(fs.readFileSync(path.join(workspace,'other','moved.luau'),'utf8'),'local x = 1\n');
+    assert.throws(()=>renameWorkspaceFile(workspace,'src/b.luau','other/moved.luau'),/already exists/);
+    assert.equal(fs.existsSync(path.join(workspace,'src','b.luau')),true);
+    assert.throws(()=>renameWorkspaceFile(workspace,'missing.luau','other/x.luau'),/File not found/);
+    assert.throws(()=>renameWorkspaceFile(workspace,'src','other/src'),/Not a file/);
+    assert.throws(()=>renameWorkspaceFile(workspace,'../outside.txt','other/outside.txt'),/Invalid file path/);
+    assert.throws(()=>renameWorkspaceFile(workspace,'src/b.luau','../outside.txt'),/Invalid destination path/);
+    assert.throws(()=>renameWorkspaceFile(workspace,'src/b.luau','missing/x.luau'),/Destination folder not found/);
+    assert.throws(()=>renameWorkspaceFile('relative','a.txt','b.txt'),/absolute workspace/);
+    assert.throws(()=>renameWorkspaceFile(path.join(workspace,'missing-folder'),'a.txt','b.txt'),/Workspace folder not found/);
+    assert.equal(fs.readFileSync(path.join(workspace,'outside.txt'),'utf8'),'keep\n');
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('workspace folder create makes folders with missing parents and rejects conflicts',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-wsfolder-'));
+  try{
+    fs.writeFileSync(path.join(workspace,'exists.txt'),'keep\n');
+    const created=createWorkspaceFolder(workspace,'src/new/deep/');
+    assert.equal(created.ok,true);
+    assert.equal(created.path,'src/new/deep');
+    assert.equal(fs.statSync(path.join(workspace,'src','new','deep')).isDirectory(),true);
+    assert.throws(()=>createWorkspaceFolder(workspace,'src/new/deep'),/already exists/);
+    assert.throws(()=>createWorkspaceFolder(workspace,'exists.txt'),/already exists/);
+    assert.throws(()=>createWorkspaceFolder(workspace,'exists.txt/child'),/could not be created/);
+    assert.throws(()=>createWorkspaceFolder(workspace,'../outside'),/Invalid folder path/);
+    assert.throws(()=>createWorkspaceFolder(workspace,'/abs'),/Invalid folder path/);
+    assert.throws(()=>createWorkspaceFolder('relative','a'),/absolute workspace/);
+    assert.throws(()=>createWorkspaceFolder(path.join(workspace,'missing-folder'),'a'),/Workspace folder not found/);
+    assert.equal(fs.existsSync(path.join(workspace,'exists.txt','child')),false);
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('workspace file duplicate copies files with missing parents and rejects conflicts',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-wsdup-'));
+  try{
+    fs.mkdirSync(path.join(workspace,'src'));
+    fs.writeFileSync(path.join(workspace,'src','a.bin'),Buffer.from([0,1,2,3]));
+    fs.writeFileSync(path.join(workspace,'exists.txt'),'keep\n');
+    const copy=duplicateWorkspaceFile(workspace,'src/a.bin','copies/new/a copy.bin');
+    assert.equal(copy.ok,true);
+    assert.equal(copy.from,'src/a.bin');
+    assert.equal(copy.path,'copies/new/a copy.bin');
+    assert.deepEqual(fs.readFileSync(path.join(workspace,'copies','new','a copy.bin')),Buffer.from([0,1,2,3]));
+    assert.deepEqual(fs.readFileSync(path.join(workspace,'src','a.bin')),Buffer.from([0,1,2,3]));
+    assert.throws(()=>duplicateWorkspaceFile(workspace,'src/a.bin','copies/new/a copy.bin'),/Destination already exists/);
+    assert.throws(()=>duplicateWorkspaceFile(workspace,'missing.bin','copies/x.bin'),/File not found/);
+    assert.throws(()=>duplicateWorkspaceFile(workspace,'src','copies/src'),/Not a file/);
+    assert.throws(()=>duplicateWorkspaceFile(workspace,'../outside.bin','a.bin'),/Invalid file path/);
+    assert.throws(()=>duplicateWorkspaceFile(workspace,'src/a.bin','../outside.bin'),/Invalid destination path/);
+    assert.throws(()=>duplicateWorkspaceFile(workspace,'src/a.bin','exists.txt/child.bin'),/Could not create parent folders/);
+    assert.throws(()=>duplicateWorkspaceFile('relative','a.bin','b.bin'),/absolute workspace/);
+    assert.throws(()=>duplicateWorkspaceFile(path.join(workspace,'missing-folder'),'a.bin','b.bin'),/Workspace folder not found/);
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('workspace file create makes empty files with missing parent folders and rejects conflicts',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-wscreate-'));
+  try{
+    fs.mkdirSync(path.join(workspace,'src'));
+    fs.writeFileSync(path.join(workspace,'exists.txt'),'keep\n');
+    const created=createWorkspaceFile(workspace,'src/new/deep.luau');
+    assert.equal(created.ok,true);
+    assert.equal(created.path,'src/new/deep.luau');
+    assert.equal(fs.readFileSync(path.join(workspace,'src','new','deep.luau'),'utf8'),'');
+    assert.equal(fs.existsSync(path.join(workspace,'src','new')),true);
+    assert.equal(fs.readFileSync(path.join(workspace,'exists.txt'),'utf8'),'keep\n');
+    assert.throws(()=>createWorkspaceFile(workspace,'exists.txt'),/already exists/);
+    assert.throws(()=>createWorkspaceFile(workspace,'src/new/deep.luau'),/already exists/);
+    assert.throws(()=>createWorkspaceFile(workspace,'../outside.txt'),/Invalid file path/);
+    assert.throws(()=>createWorkspaceFile(workspace,'/abs.txt'),/Invalid file path/);
+    assert.throws(()=>createWorkspaceFile(workspace,'exists.txt/child.txt'),/Could not create parent folders/);
+    assert.throws(()=>createWorkspaceFile('relative','a.txt'),/absolute workspace/);
+    assert.throws(()=>createWorkspaceFile(path.join(workspace,'missing-folder'),'a.txt'),/Workspace folder not found/);
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('Studio MCP classification and remembered approvals stay scoped to Roblox_Studio',()=>{
+  assert.equal(studioMcpToolBase('mcp__Roblox_Studio__script_read'),'script_read');
+  assert.equal(studioMcpToolBase('mcp__Other__script_read'),'');
+  assert.equal(studioMcpToolKind('mcp__Other__script_read'),null);
+  const ws=os.tmpdir();
+  const readOnly=decidePermission({provider:'claude',toolName:'mcp__Other__script_read',toolInput:{},workspace:ws,permission:'read-only'});
+  assert.equal(readOnly.decision,'deny');
+  const ask=decidePermission({provider:'claude',toolName:'mcp__Other__script_read',toolInput:{},workspace:ws,permission:'ask',remembered:['mcp__Roblox_Studio__script_read']});
+  assert.equal(ask.decision,'ask');
+  assert.equal(ask.remembered,undefined);
+  assert.equal(decidePermission({provider:'claude',toolName:'mcp__Other__script_read',toolInput:{},workspace:ws,permission:'ask',remembered:['mcp__Other__script_read']}).decision,'ask');
+});
+
+test('permission checks read PascalCase paths and classify Antigravity tools correctly',()=>{
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'luci-pathcase-'));
+  try{
+    const inside=path.join(workspace,'a.luau');
+    const outside=path.join(path.dirname(workspace),'escape.luau');
+    const denied=decidePermission({provider:'antigravity',toolName:'write_to_file',toolInput:{TargetFile:outside,CodeContent:'x'},workspace,permission:'auto-edit'});
+    assert.equal(denied.decision,'deny');
+    assert.match(denied.reason,/Path outside workspace/);
+    assert.equal(decidePermission({provider:'antigravity',toolName:'write_to_file',toolInput:{TargetFile:inside,CodeContent:'x'},workspace,permission:'auto-edit'}).decision,'allow');
+    assert.equal(decidePermission({provider:'antigravity',toolName:'view_file',toolInput:{AbsolutePath:inside},workspace,permission:'read-only'}).decision,'allow');
+    assert.equal(decidePermission({provider:'antigravity',toolName:'execute_command',toolInput:{CommandLine:'dir'},workspace,permission:'read-only'}).decision,'deny');
+    assert.equal(decidePermission({provider:'antigravity',toolName:'execute_command',toolInput:{CommandLine:'dir'},workspace,permission:'ask'}).decision,'ask');
+  }finally{fs.rmSync(workspace,{recursive:true,force:true})}
+});
+
+test('mcp-probe enforces the bridge token for snapshots when configured',()=>{
+  const probe=require('../mcp-probe.cjs');
+  const prevToken=process.env.LUCI_BRIDGE_TOKEN,prevStrict=process.env.LUCI_BRIDGE_TOKEN_STRICT;
+  try{
+    delete process.env.LUCI_BRIDGE_TOKEN;
+    delete process.env.LUCI_BRIDGE_TOKEN_STRICT;
+    assert.equal(probe.tokenOk({headers:{}}),true);
+    process.env.LUCI_BRIDGE_TOKEN='secret-token';
+    assert.equal(probe.tokenOk({headers:{}}),false);
+    assert.equal(probe.tokenOk({headers:{'x-luci-token':'wrong'}}),false);
+    assert.equal(probe.tokenOk({headers:{'x-luci-token':'secret-token'}}),true);
+    delete process.env.LUCI_BRIDGE_TOKEN;
+    process.env.LUCI_BRIDGE_TOKEN_STRICT='1';
+    assert.equal(probe.tokenOk({headers:{}}),false);
+  }finally{
+    if(prevToken===undefined)delete process.env.LUCI_BRIDGE_TOKEN;else process.env.LUCI_BRIDGE_TOKEN=prevToken;
+    if(prevStrict===undefined)delete process.env.LUCI_BRIDGE_TOKEN_STRICT;else process.env.LUCI_BRIDGE_TOKEN_STRICT=prevStrict;
+  }
 });

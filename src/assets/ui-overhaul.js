@@ -282,7 +282,12 @@ body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;bac
 .luci-wf-size{font-size:10px;color:var(--text-3)}
 .luci-wf-mention{flex-shrink:0;height:26px!important;padding:0 10px!important;font-size:11px}
 .luci-wf-trunc{font-size:10.5px;color:var(--text-3);padding:5px 10px;border-bottom:1px solid var(--line);flex-shrink:0}
-.luci-wf-code{margin:0;flex:1;min-height:0;overflow:auto;padding:10px;background:var(--bg-sunken);color:var(--text-2);font:11px/1.5 var(--font-mono);white-space:pre;tab-size:2}
+.luci-wf-codewrap{flex:1;min-height:0;overflow:auto;position:relative;background:var(--bg-sunken);color:var(--text-2);font:11px/1.5 var(--font-mono)}
+.luci-wf-coderow{display:flex;align-items:flex-start;min-width:max-content;min-height:16.5px}
+.luci-wf-codewrap.wrap .luci-wf-coderow{min-width:0;width:100%}
+.luci-wf-codeln{position:sticky;left:0;z-index:1;flex:0 0 auto;min-width:34px;padding:0 8px 0 4px;text-align:right;color:var(--text-3);background:var(--bg-sunken);border-right:1px solid var(--line);user-select:none;-webkit-user-select:none;font:11px/1.5 var(--font-mono);box-sizing:border-box}
+.luci-wf-codetext{flex:1;min-width:0;padding:0 10px;white-space:pre;font:11px/1.5 var(--font-mono);tab-size:2;color:var(--text-2)}
+.luci-wf-codewrap.wrap .luci-wf-codetext{white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word}
 .luci-wf-preview-empty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:18px;text-align:center;font-size:11px;color:var(--text-3)}
 .luci-wf-preview-empty-title{font-size:11.5px;font-weight:600;color:var(--text-2)}
 .luci-wf-preview-empty-hint{font-size:10.5px;line-height:1.5;max-width:240px}
@@ -306,8 +311,12 @@ body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;bac
 .luci-wf-tag.line{color:var(--accent)}
 .luci-wf-actions{display:flex;align-items:center;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
 .luci-wf-actions .btn{height:26px!important;padding:0 9px!important;font-size:11px}
-.luci-wf-editor{flex:1;min-height:0;width:100%;resize:none;border:0;outline:none;border-radius:0;background:var(--bg-sunken);color:var(--text);font:11px/1.5 var(--font-mono);padding:10px;tab-size:2;white-space:pre;overflow:auto}
-.luci-wf-editor:focus{box-shadow:inset 0 0 0 1px var(--accent)}
+.luci-wf-editorwrap{flex:1;min-height:0;display:flex;overflow:hidden;position:relative;background:var(--bg-sunken)}
+.luci-wf-gutter{flex:0 0 auto;min-width:34px;padding:10px 8px 10px 4px;border-right:1px solid var(--line);color:var(--text-3);background:var(--bg-sunken);font:11px/1.5 var(--font-mono);text-align:right;white-space:pre;overflow:hidden;user-select:none;-webkit-user-select:none;box-sizing:border-box}
+.luci-wf-editorwrap .luci-wf-editor{flex:1;min-width:0;min-height:0;width:auto;padding:10px;border:0;border-radius:0;background:var(--bg-sunken);color:var(--text);font:11px/1.5 var(--font-mono);resize:none;outline:none;white-space:pre;overflow:auto;tab-size:2}
+.luci-wf-editorwrap.wrap .luci-wf-editor{white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word}
+.luci-wf-editorwrap .luci-wf-editor:focus{box-shadow:inset 0 0 0 1px var(--accent)}
+.luci-wf-measure{position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;box-sizing:content-box;white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word;font:11px/1.5 var(--font-mono);tab-size:2}
 .luci-wf-save-err{font-size:10.5px;color:var(--err);padding:5px 10px;border-bottom:1px solid var(--line);flex-shrink:0}
 .luci-wf-save-err[hidden]{display:none}
 .luci-wf-tag.dirty{color:var(--err);border-color:var(--err)}
@@ -325,12 +334,21 @@ body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;bac
 .luci-wf-pinned-actions{display:flex;gap:3px;flex-shrink:0}
 .luci-wf-pinned-actions .btn{height:22px!important;padding:0 6px!important;font-size:10px!important}
 .luci-wf-pin.on{box-shadow:inset 0 0 0 1px var(--accent);color:var(--text)}
+.luci-wf-delete{color:var(--err)!important}
 .luci-tpl-head-actions{display:flex;align-items:center;gap:5px}
 .luci-tpl-head-actions .btn{height:24px!important;padding:0 7px!important;font-size:10.5px}
 .luci-tpl-notice{font-size:11px;color:var(--ok);border:1px solid var(--luci-line);border-radius:9px;padding:6px 8px;background:var(--bg-sunken)}
 .luci-tpl-notice.err{color:var(--err);border-color:var(--err)}
 .luci-tpl-import-choice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 8px;border:1px solid var(--luci-line);border-radius:10px;background:var(--bg-sunken);font-size:11px;color:var(--text-2)}
 .luci-tpl-import-choice .btn{height:24px!important;padding:0 8px!important;font-size:10.5px}
+.luci-wf-findbar{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-bottom:1px solid var(--line);flex-shrink:0;background:var(--surface)}
+.luci-wf-find-row{display:flex;align-items:center;gap:4px;min-width:0}
+.luci-wf-find-row .input{flex:1;min-width:0;height:24px!important;padding:2px 6px!important;font-size:10.5px!important}
+.luci-wf-find-row .btn{height:22px!important;padding:0 6px!important;font-size:10px!important;flex-shrink:0}
+.luci-wf-find-count{font-size:10px;color:var(--text-3);min-width:52px;text-align:right;white-space:nowrap;flex-shrink:0}
+.luci-wf-find-count.none{color:var(--err)}
+.luci-wf-wrap-btn{border:1px solid var(--luci-line);background:var(--luci-soft);color:var(--text-3);font:9px/1 var(--font-mono);text-transform:uppercase;letter-spacing:.04em;padding:2px 5px;border-radius:999px;cursor:pointer;flex-shrink:0}
+.luci-wf-wrap-btn.on{background:var(--accent-soft);color:var(--text);border-color:var(--line-strong)}
 .luci-in{animation:luciEnter .62s var(--luci-ease) backwards;animation-delay:calc(var(--lu-i,0)*45ms)}
 .luci-scene{animation:luciScene .5s var(--luci-ease)}
 .luci-ripple{position:fixed;z-index:9999;pointer-events:none;border-radius:50%;background:radial-gradient(circle,var(--accent-soft),transparent 68%);transform:translate(-50%,-50%) scale(0);animation:luciRipple .6s var(--luci-ease) forwards;mix-blend-mode:screen}

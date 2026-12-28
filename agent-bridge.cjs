@@ -287,6 +287,19 @@ function prepareAgyHooks(workspace){
   try{fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(file,JSON.stringify(data,null,2));return {dir,file,existed,original,hadDir}}catch{return null}
 }
 function restoreAgyHooks(state){restoreHookFile(state)}
+function prepareAgyMcpConfig(workspace,mcpConfig){
+  if(!mcpConfig||!mcpConfig.entry)return null;
+  const dir=path.join(workspace,'.agents'),file=path.join(dir,'mcp_config.json');
+  let existed=false,original=null,hadDir=false;
+  try{hadDir=fs.existsSync(dir);existed=fs.existsSync(file);if(existed)original=fs.readFileSync(file,'utf8')}catch{return null}
+  let data={};
+  if(existed){try{data=JSON.parse(original)}catch{return null}}
+  if(!data||typeof data!=='object'||Array.isArray(data))return null;
+  if(!data.mcpServers||typeof data.mcpServers!=='object'||Array.isArray(data.mcpServers))data.mcpServers={};
+  data.mcpServers[STUDIO_MCP_SERVER]=mcpConfig.entry;
+  try{fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(file,JSON.stringify(data,null,2));return {dir,file,existed,original,hadDir}}catch{return null}
+}
+function restoreAgyMcpConfig(state){restoreHookFile(state)}
 const STUDIO_MCP_SERVER='Roblox_Studio';
 const STUDIO_MCP_TOOLS=[
   'list_roblox_studios','get_studio_state','list_place','open_place','close_place',
@@ -341,11 +354,24 @@ function studioMcpInfo(mcpEnabled){
 }
 function studioMcpToolBase(name){
   const n=String(name||'');
-  let base=n;
-  const i=n.lastIndexOf('__');if(i>=0)base=n.slice(i+2);
-  else if(n.includes('.'))base=n.slice(n.lastIndexOf('.')+1);
-  if(STUDIO_MCP_TOOLS.includes(base))return base;
-  for(const tool of STUDIO_MCP_TOOLS)if(n===tool||n.endsWith('__'+tool)||n.endsWith('.'+tool)||n.endsWith('_'+tool))return tool;
+  if(!n)return '';
+  if(n.startsWith('mcp__')){
+    const rest=n.slice(5),i=rest.indexOf('__');
+    if(i<0||rest.slice(0,i)!==STUDIO_MCP_SERVER)return '';
+    const tool=rest.slice(i+2);
+    return STUDIO_MCP_TOOLS.includes(tool)?tool:'';
+  }
+  for(const sep of ['__','.']){
+    const i=n.lastIndexOf(sep);
+    if(i>=0){
+      const prefix=n.slice(0,i).split(/__|\./).pop();
+      if(prefix!==STUDIO_MCP_SERVER)return '';
+      const tool=n.slice(i+sep.length);
+      return STUDIO_MCP_TOOLS.includes(tool)?tool:'';
+    }
+  }
+  if(STUDIO_MCP_TOOLS.includes(n))return n;
+  if(/Roblox_Studio/i.test(n))for(const tool of STUDIO_MCP_TOOLS)if(n.endsWith('_'+tool))return tool;
   return '';
 }
 function studioMcpToolKind(name){
@@ -455,7 +481,7 @@ function validateMentionList(files){
   return out;
 }
 function listWorkspacePaths(workspace,withDetails){
-  const root=path.resolve(workspace),files=[],details=[];let truncated=false;
+  const root=path.resolve(workspace),files=[],details=[],dirs=withDetails?[]:null;let truncated=false;
   const stack=[''];
   while(stack.length){
     const rel=stack.pop(),dir=rel?path.join(root,...rel.split('/')):root;
@@ -463,7 +489,7 @@ function listWorkspacePaths(workspace,withDetails){
     for(const ent of entries){
       const child=rel?rel+'/'+ent.name:ent.name;
       if(ent.isSymbolicLink())continue;
-      if(ent.isDirectory()){if(!CHECKPOINT_SKIP_DIRS.has(ent.name))stack.push(child);continue}
+      if(ent.isDirectory()){if(!CHECKPOINT_SKIP_DIRS.has(ent.name)){if(dirs)dirs.push(child);stack.push(child)}continue}
       if(!ent.isFile()||CHECKPOINT_SKIP_FILES.has(ent.name))continue;
       if(files.length>=WORKSPACE_FILES_LIMIT){truncated=true;continue}
       files.push(child);
@@ -481,7 +507,7 @@ function listWorkspacePaths(workspace,withDetails){
     }
   }
   files.sort((a,b)=>a.localeCompare(b));
-  if(withDetails){details.sort((a,b)=>a.path.localeCompare(b.path));return {files,truncated,details}}
+  if(withDetails){details.sort((a,b)=>a.path.localeCompare(b.path));dirs.sort((a,b)=>a.localeCompare(b));return {files,truncated,details,dirs}}
   return {files,truncated};
 }
 function readWorkspaceFile(workspace,rel){
@@ -550,6 +576,117 @@ function writeWorkspaceFile(workspace,rel,text){
     throw Error('File could not be saved.');
   }
   return readWorkspaceFile(root,safe);
+}
+function deleteWorkspaceFile(workspace,rel){
+  const rawWorkspace=String(workspace||'').trim();
+  if(!rawWorkspace||rawWorkspace.length>1024||!path.isAbsolute(rawWorkspace))throw Error('Enter an absolute workspace folder.');
+  const root=path.resolve(rawWorkspace);
+  let rootStat;try{rootStat=fs.statSync(root)}catch{throw Error('Workspace folder not found.')}
+  if(!rootStat.isDirectory())throw Error('Workspace is not a folder.');
+  const safe=safeRelPath(rel);
+  if(!safe)throw Error('Invalid file path.');
+  const abs=path.resolve(root,...safe.split('/'));
+  if(!isInsideWorkspace(root,abs))throw Error('File is outside the workspace.');
+  const chk=workspaceCheck(root,safe);
+  if(!chk.ok)throw Error('File is outside the workspace.');
+  let st;try{st=fs.statSync(abs)}catch{throw Error('File not found.')}
+  if(!st.isFile())throw Error('Not a file.');
+  try{fs.unlinkSync(abs)}catch{throw Error('File could not be deleted.')}
+  return {ok:true,path:safe};
+}
+function renameWorkspaceFile(workspace,rel,to){
+  const rawWorkspace=String(workspace||'').trim();
+  if(!rawWorkspace||rawWorkspace.length>1024||!path.isAbsolute(rawWorkspace))throw Error('Enter an absolute workspace folder.');
+  const root=path.resolve(rawWorkspace);
+  let rootStat;try{rootStat=fs.statSync(root)}catch{throw Error('Workspace folder not found.')}
+  if(!rootStat.isDirectory())throw Error('Workspace is not a folder.');
+  const safe=safeRelPath(rel);
+  if(!safe)throw Error('Invalid file path.');
+  const dest=safeRelPath(to);
+  if(!dest)throw Error('Invalid destination path.');
+  const abs=path.resolve(root,...safe.split('/'));
+  if(!isInsideWorkspace(root,abs))throw Error('File is outside the workspace.');
+  const chk=workspaceCheck(root,safe);
+  if(!chk.ok)throw Error('File is outside the workspace.');
+  const destAbs=path.resolve(root,...dest.split('/'));
+  if(!isInsideWorkspace(root,destAbs))throw Error('Destination is outside the workspace.');
+  const destChk=workspaceCheck(root,dest);
+  if(!destChk.ok)throw Error('Destination is outside the workspace.');
+  let st;try{st=fs.statSync(abs)}catch{throw Error('File not found.')}
+  if(!st.isFile())throw Error('Not a file.');
+  let exists=false;try{fs.lstatSync(destAbs);exists=true}catch{}
+  if(exists)throw Error('Destination already exists.');
+  let parent;try{parent=fs.statSync(path.dirname(destAbs))}catch{throw Error('Destination folder not found.')}
+  if(!parent.isDirectory())throw Error('Destination folder not found.');
+  try{fs.renameSync(abs,destAbs)}catch{throw Error('File could not be renamed.')}
+  return {ok:true,from:safe,path:dest};
+}
+function createWorkspaceFile(workspace,rel){
+  const rawWorkspace=String(workspace||'').trim();
+  if(!rawWorkspace||rawWorkspace.length>1024||!path.isAbsolute(rawWorkspace))throw Error('Enter an absolute workspace folder.');
+  const root=path.resolve(rawWorkspace);
+  let rootStat;try{rootStat=fs.statSync(root)}catch{throw Error('Workspace folder not found.')}
+  if(!rootStat.isDirectory())throw Error('Workspace is not a folder.');
+  const safe=safeRelPath(rel);
+  if(!safe)throw Error('Invalid file path.');
+  const abs=path.resolve(root,...safe.split('/'));
+  if(!isInsideWorkspace(root,abs))throw Error('File is outside the workspace.');
+  const chk=workspaceCheck(root,safe);
+  if(!chk.ok)throw Error('File is outside the workspace.');
+  let exists=false;try{fs.lstatSync(abs);exists=true}catch{}
+  if(exists)throw Error('File already exists.');
+  try{fs.mkdirSync(path.dirname(abs),{recursive:true})}catch{throw Error('Could not create parent folders.')}
+  try{fs.writeFileSync(abs,'','utf8',{flag:'wx'})}catch(err){
+    if(err&&err.code==='EEXIST')throw Error('File already exists.');
+    throw Error('File could not be created.');
+  }
+  return {ok:true,path:safe};
+}
+function createWorkspaceFolder(workspace,rel){
+  const rawWorkspace=String(workspace||'').trim();
+  if(!rawWorkspace||rawWorkspace.length>1024||!path.isAbsolute(rawWorkspace))throw Error('Enter an absolute workspace folder.');
+  const root=path.resolve(rawWorkspace);
+  let rootStat;try{rootStat=fs.statSync(root)}catch{throw Error('Workspace folder not found.')}
+  if(!rootStat.isDirectory())throw Error('Workspace is not a folder.');
+  const safe=safeRelPath(String(rel||'').trim().replace(/[\\/]+$/,''));
+  if(!safe)throw Error('Invalid folder path.');
+  const abs=path.resolve(root,...safe.split('/'));
+  if(!isInsideWorkspace(root,abs))throw Error('Folder is outside the workspace.');
+  const chk=workspaceCheck(root,safe);
+  if(!chk.ok)throw Error('Folder is outside the workspace.');
+  let exists=false;try{fs.lstatSync(abs);exists=true}catch{}
+  if(exists)throw Error('Entry already exists.');
+  try{fs.mkdirSync(abs,{recursive:true})}catch{throw Error('Folder could not be created.')}
+  return {ok:true,path:safe};
+}
+function duplicateWorkspaceFile(workspace,rel,to){
+  const rawWorkspace=String(workspace||'').trim();
+  if(!rawWorkspace||rawWorkspace.length>1024||!path.isAbsolute(rawWorkspace))throw Error('Enter an absolute workspace folder.');
+  const root=path.resolve(rawWorkspace);
+  let rootStat;try{rootStat=fs.statSync(root)}catch{throw Error('Workspace folder not found.')}
+  if(!rootStat.isDirectory())throw Error('Workspace is not a folder.');
+  const safe=safeRelPath(rel);
+  if(!safe)throw Error('Invalid file path.');
+  const dest=safeRelPath(to);
+  if(!dest)throw Error('Invalid destination path.');
+  const abs=path.resolve(root,...safe.split('/'));
+  if(!isInsideWorkspace(root,abs))throw Error('File is outside the workspace.');
+  const chk=workspaceCheck(root,safe);
+  if(!chk.ok)throw Error('File is outside the workspace.');
+  const destAbs=path.resolve(root,...dest.split('/'));
+  if(!isInsideWorkspace(root,destAbs))throw Error('Destination is outside the workspace.');
+  const destChk=workspaceCheck(root,dest);
+  if(!destChk.ok)throw Error('Destination is outside the workspace.');
+  let st;try{st=fs.statSync(abs)}catch{throw Error('File not found.')}
+  if(!st.isFile())throw Error('Not a file.');
+  let exists=false;try{fs.lstatSync(destAbs);exists=true}catch{}
+  if(exists)throw Error('Destination already exists.');
+  try{fs.mkdirSync(path.dirname(destAbs),{recursive:true})}catch{throw Error('Could not create parent folders.')}
+  try{fs.copyFileSync(abs,destAbs,fs.constants.COPYFILE_EXCL)}catch(err){
+    if(err&&err.code==='EEXIST')throw Error('Destination already exists.');
+    throw Error('File could not be duplicated.');
+  }
+  return {ok:true,from:safe,path:dest};
 }
 function searchWorkspaceFiles(workspace,query){
   const rawWorkspace=String(workspace||'').trim();
@@ -703,17 +840,18 @@ function codexAgentCommand(model,base,key,sessionId,sandbox,permission='ask',mcp
   else args.push('-');
   return {env,args};
 }
-function agyAgentCommand(model,base,key,sessionId,mode,permission='ask',mcpServer=null){
+function agyAgentCommand(model,base,key,sessionId,mode,permission='ask'){
   const env={...process.env};
   delete env.LUCI_BRIDGE_TOKEN;
   if(key)env.GEMINI_API_KEY=key;
   if(base)env.GOOGLE_GEMINI_BASE_URL=base;
   env.NO_COLOR='1';
   const settings={modelProvider:'gemini',customModelsConfig:{customModels:{luci:{modelName:'gemini-api://'+model,label:'LuciModel'}}}};
-  if(mcpServer)settings.mcpServers={[STUDIO_MCP_SERVER]:mcpServer.entry};
   const plan=mode==='plan'||permission==='read-only';
   const args=['--no-server','--mode',plan?'plan':'accept-edits','--disable-slash-commands','--settings',JSON.stringify(settings),'--model','LuciModel','--input-format','stream-json','--output-format','stream-json'];
   if(sessionId)args.push('--conversation',sessionId);
+  // Headless runs have no TUI to answer permission prompts; PreToolUse hooks in
+  // .agents/hooks.json still run and return auto_approve or deny for every tool.
   if(!plan)args.push('--dangerously-skip-permissions');
   args.push('--print','');
   return {env,args};
@@ -1006,20 +1144,20 @@ async function agent(data,signal,emit,validated){
   const label=provider==='claude'?'Claude Code':provider==='codex'?'Codex':'Antigravity';
   const normalize=provider==='claude'?normalizeClaudeEvent:provider==='codex'?normalizeCodexEvent:normalizeAgyEvent;
   const started=Date.now();
-  let hooksFile=null,run=null,checkpoint=null;
+  let hooksFile=null,mcpFile=null,run=null,checkpoint=null;
   try{
     const context=buildAgentContext({workspace,skills,mcpEnabled:mcp,recap,files});
     const userPrompt=augmentAgentPrompt(prompt,context);
     try{emit({type:'context',context:{skills:context.active.map(s=>({id:s.id,name:s.name})),projectFiles:context.project.map(f=>({name:f.name,chars:f.chars})),files:context.mentions.map(m=>({path:m.path,chars:m.chars||0,truncated:!!m.truncated,missing:!!m.missing,binary:!!m.binary})),library:context.library.length,mcp:context.mcp,recapChars:recap?recap.length:0}})}catch{}
-    if(provider==='antigravity')hooksFile=prepareAgyHooks(workspace);
-    else if(provider==='codex')hooksFile=prepareCodexHooks();
     const mcpServer=context.mcpConfig;
-    const {env,args}=provider==='claude'?agentCommand(model,base,apiKey,sessionId,permission,mcpServer):provider==='codex'?codexAgentCommand(model,base,apiKey,sessionId,sandbox,permission,mcpServer):agyAgentCommand(model,base,apiKey,sessionId,mode,permission,mcpServer);
+    if(provider==='antigravity'){hooksFile=prepareAgyHooks(workspace);mcpFile=prepareAgyMcpConfig(workspace,mcpServer)}
+    else if(provider==='codex')hooksFile=prepareCodexHooks();
+    const {env,args}=provider==='claude'?agentCommand(model,base,apiKey,sessionId,permission,mcpServer):provider==='codex'?codexAgentCommand(model,base,apiKey,sessionId,sandbox,permission,mcpServer):agyAgentCommand(model,base,apiKey,sessionId,mode,permission);
     if(permission!=='read-only'){
       try{checkpoint=startCheckpoint({threadId,workspace,provider})}
       catch(err){try{emit({type:'checkpoint',error:'Checkpoint snapshot failed: '+(err.message||'unknown error')})}catch{}}
     }
-    run={provider,workspace,permission,emit,permissionToken:crypto.randomBytes(16).toString('hex'),pending:new Map(),signal,remembered:new Set(rememberedMcp)};
+    run={provider,workspace,permission,threadId,emit,permissionToken:crypto.randomBytes(16).toString('hex'),pending:new Map(),signal,remembered:new Set(rememberedMcp)};
     activeRun=run;
     Object.assign(env,{LUCI_PERMISSION_PORT:String(port),LUCI_PERMISSION_TOKEN:run.permissionToken,LUCI_PERMISSION_PROVIDER:provider,LUCI_PERMISSION_MODE:permission});
     return await new Promise((resolve,reject)=>{
@@ -1073,6 +1211,7 @@ async function agent(data,signal,emit,validated){
       });
     });
   }finally{
+    restoreAgyMcpConfig(mcpFile);
     restoreHookFile(hooksFile);
     if(run&&activeRun===run){
       for(const [requestId,p] of run.pending){clearTimeout(p.timer);emitAudit(run,{...p.info,decision:'deny',reason:'Agent stopped.',requestId,by:'system'});p.resolve({decision:'deny',reason:'Agent stopped.'})}
@@ -1106,6 +1245,8 @@ function commandPaths(cmd){
 }
 function collectPathValues(input){
   const out=[],add=v=>{if(typeof v==='string'&&v.trim())out.push(v.trim())};
+  const pathKey=k=>['filepath','file','filename','path','notebookpath','cwd','directory','dir','root','targetfile','targetpath','destination','absolutepath','fullpath','sourcepath','oldpath','newpath'].includes(String(k).toLowerCase().replace(/[^a-z0-9]/g,''));
+  const addPathKeys=obj=>{if(!obj||typeof obj!=='object')return;for(const [k,v] of Object.entries(obj))if(pathKey(k))add(v)};
   const fromText=t=>{
     if(typeof t!=='string')return;
     if(/\*\*\* (?:Add|Update|Delete) File:|^\*\*\* Move to:/m.test(t)){for(const p of patchPaths(t))add(p);return}
@@ -1113,10 +1254,9 @@ function collectPathValues(input){
   };
   if(typeof input==='string'){fromText(input);return out}
   if(!input||typeof input!=='object')return out;
-  const keys=['file_path','filePath','path','Path','notebook_path','notebookPath','cwd','directory','dir','root','target_file','destination'];
-  for(const k of keys)if(k in input)add(input[k]);
-  for(const k of ['paths','files','changes'])if(Array.isArray(input[k]))for(const item of input[k]){if(typeof item==='string')add(item);else if(item&&typeof item==='object')for(const kk of keys)if(kk in item)add(item[kk])}
-  const cmd=input.command??input.CommandLine??input.cmd;
+  addPathKeys(input);
+  for(const k of ['paths','files','changes'])if(Array.isArray(input[k]))for(const item of input[k]){if(typeof item==='string')add(item);else if(item&&typeof item==='object')addPathKeys(item)}
+  const cmd=input.command??input.CommandLine??input.cmd??input.Command??input.commandLine;
   if(Array.isArray(cmd))for(const c of cmd)fromText(c);else fromText(cmd);
   for(const k of ['patch','input','input_text','text'])if(typeof input[k]==='string')fromText(input[k]);
   return out;
@@ -1489,10 +1629,10 @@ function permissionToolKind(provider,name){
     return 'other';
   }
   if(provider==='antigravity'){
-    if(['read_file','list_resources','read_resource','search_web'].includes(n))return 'read';
-    if(['write_file','edit_file'].includes(n))return 'edit';
-    if(['run_command','manage_task'].includes(n))return 'command';
-    if(n==='call_mcp_tool'||n.startsWith('mcp_'))return 'mcp';
+    if(['read_file','view_file','list_resources','read_resource','search_files','grep','find_files','glob','search_web','web_search','web_fetch','fetch_url','browse'].includes(n))return 'read';
+    if(['write_file','write_to_file','create_file','edit_file','replace_file','replace_file_content','apply_patch'].includes(n))return 'edit';
+    if(['run_command','execute_command','shell','bash','manage_task'].includes(n))return 'command';
+    if(n==='call_mcp_tool'||n.startsWith('mcp_')||n.startsWith('mcp__'))return 'mcp';
     return 'other';
   }
   return 'other';
@@ -1519,7 +1659,8 @@ function decidePermission({provider,toolName,toolInput,workspace,permission,reme
     if(!chk.ok)return {...base,decision:'deny',reason:`Path outside workspace: ${chk.target||p}`,path:chk.target||p};
   }
   const mcpKind=kind==='mcp'||kind==='mcp-read'||kind==='mcp-edit';
-  if(mcpKind&&mode!=='read-only'&&toolRemembered(toolName,remembered))return {...base,decision:'allow',remembered:true,reason:'Studio MCP tool allowed for this thread'};
+  const studioMcpName=mcpKind&&(kind==='mcp-read'||kind==='mcp-edit'||String(toolName||'').startsWith('mcp__'+STUDIO_MCP_SERVER+'__')||String(toolName||'').startsWith(STUDIO_MCP_SERVER+'__')||String(toolName||'').startsWith(STUDIO_MCP_SERVER+'.'));
+  if(studioMcpName&&mode!=='read-only'&&toolRemembered(toolName,remembered))return {...base,decision:'allow',remembered:true,reason:'Studio MCP tool allowed for this thread'};
   if(mode==='read-only'){
     if(kind==='read')return {...base,decision:'allow',reason:'Read-only mode'};
     if(kind==='mcp-read')return {...base,decision:'allow',reason:'Read-only Studio MCP tool'};
@@ -1538,7 +1679,12 @@ function decidePermission({provider,toolName,toolInput,workspace,permission,reme
   return {...base,decision:'ask',reason:kind==='edit'?'Edit approval':kind==='command'?'Command approval':'Tool approval'};
 }
 function hookTool(raw){
-  if(raw&&raw.toolCall&&typeof raw.toolCall==='object')return {name:String(raw.toolCall.name||''),input:raw.toolCall.args??{}};
+  if(raw&&raw.toolCall&&typeof raw.toolCall==='object'){
+    const name=String(raw.toolCall.name||''),input=raw.toolCall.args??{};
+    if(name==='call_mcp_tool'&&input&&typeof input==='object'&&typeof input.ServerName==='string'&&typeof input.ToolName==='string'&&input.ServerName&&input.ToolName)
+      return {name:'mcp__'+input.ServerName+'__'+input.ToolName,input,originalName:name};
+    return {name,input};
+  }
   return {name:String(raw?.tool_name||raw?.toolName||''),input:raw?.tool_input??raw?.toolInput??{}};
 }
 function previewToolInput(value){
@@ -1629,7 +1775,7 @@ function rateLimited(route,address){
   const hits=(rateWindows.get(key)||[]).filter(t=>now-t<60000);
   hits.push(now);rateWindows.set(key,hits);
   if(rateWindows.size>1000)for(const [k,v] of rateWindows)if(!v.some(t=>now-t<60000))rateWindows.delete(k);
-  return hits.length>30;
+  return hits.length>120;
 }
 function tokenOk(req){
   const expected=envStr(process.env.LUCI_BRIDGE_TOKEN);
@@ -1648,7 +1794,7 @@ async function request(req,res){
   const origin=req.headers.origin;
   if(!['http://tauri.localhost','https://tauri.localhost'].includes(origin)||req.headers.host!==`127.0.0.1:${port}`)return send(res,403);
   res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Cache-Control','no-store');
-  const apiRoutes=['/chat','/probe','/agent','/agent-decision','/agent-remembered','/checkpoint-list','/checkpoint-rollback','/checkpoint-restore','/skills','/workspace-files','/workspace-file','/workspace-write','/workspace-search'];
+  const apiRoutes=['/chat','/probe','/agent','/agent-decision','/agent-remembered','/checkpoint-list','/checkpoint-rollback','/checkpoint-restore','/skills','/workspace-files','/workspace-file','/workspace-write','/workspace-delete','/workspace-rename','/workspace-create','/workspace-folder','/workspace-duplicate','/workspace-search'];
   if(req.method==='OPTIONS'&&apiRoutes.includes(req.url)){
     if(res.destroyed||res.writableEnded)return;
     return res.writeHead(204,{'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'Content-Type, X-Luci-Token'}).end();
@@ -1687,7 +1833,7 @@ async function request(req,res){
     }
     if(req.url==='/agent-remembered'){
       const list=validateRememberedList(data.remembered);
-      if(activeRun)activeRun.remembered=new Set(list);
+      if(activeRun&&threadIdValue(data.threadId)===activeRun.threadId)activeRun.remembered=new Set(list);
       return send(res,200,{ok:true});
     }
     if(req.url==='/checkpoint-list'){
@@ -1708,13 +1854,28 @@ async function request(req,res){
       let st;try{st=fs.statSync(raw)}catch{return send(res,200,{files:[],truncated:false})}
       if(!st.isDirectory())return send(res,200,{files:[],truncated:false});
       const listed=listWorkspacePaths(raw,data.details===true);
-      return send(res,200,{files:listed.files,truncated:listed.truncated,...listed.details?{details:listed.details}:{}});
+      return send(res,200,{files:listed.files,truncated:listed.truncated,...listed.details?{details:listed.details,dirs:listed.dirs}:{}});
     }
     if(req.url==='/workspace-file'){
       return send(res,200,readWorkspaceFile(data.workspace,data.path));
     }
     if(req.url==='/workspace-write'){
       return send(res,200,writeWorkspaceFile(data.workspace,data.path,data.text));
+    }
+    if(req.url==='/workspace-delete'){
+      return send(res,200,deleteWorkspaceFile(data.workspace,data.path));
+    }
+    if(req.url==='/workspace-rename'){
+      return send(res,200,renameWorkspaceFile(data.workspace,data.path,data.to));
+    }
+    if(req.url==='/workspace-create'){
+      return send(res,200,createWorkspaceFile(data.workspace,data.path));
+    }
+    if(req.url==='/workspace-folder'){
+      return send(res,200,createWorkspaceFolder(data.workspace,data.path));
+    }
+    if(req.url==='/workspace-duplicate'){
+      return send(res,200,duplicateWorkspaceFile(data.workspace,data.path,data.to));
     }
     if(req.url==='/workspace-search'){
       return send(res,200,searchWorkspaceFiles(data.workspace,data.query));
@@ -1790,8 +1951,12 @@ if(require.main===module&&process.argv.includes('--permission-hook')){
   assert.equal(validateAgent({...agyData,mode:undefined}).mode,'execute');
   assert.throws(()=>validateAgent({...agyData,mode:'turbo'}));
   const agyArgs=agyAgentCommand('gemini-2.5-flash','http://localhost:20128/v1beta','test-only','conv-1','execute').args;
-  assert(agyArgs.includes('--input-format')&&agyArgs.includes('stream-json')&&agyArgs.includes('--conversation')&&agyArgs.includes('conv-1'));
+  assert(agyArgs.includes('--input-format')&&agyArgs.includes('stream-json')&&agyArgs.includes('--conversation')&&agyArgs.includes('conv-1')&&agyArgs.includes('--dangerously-skip-permissions'));
+  const agyReadOnly=agyAgentCommand('gemini-2.5-flash','http://localhost:20128/v1beta','test-only',null,'execute','read-only').args;
+  assert.equal(agyReadOnly[agyReadOnly.indexOf('--mode')+1],'plan');
+  assert(!agyReadOnly.includes('--dangerously-skip-permissions'));
   assert.equal(agyMissingFlag("error: unexpected argument '--no-server' found"),'--no-server');
+  assert.equal(hookTool({toolCall:{name:'call_mcp_tool',args:{ServerName:'Roblox_Studio',ToolName:'script_read'}}}).name,'mcp__Roblox_Studio__script_read');
   const tmp=os.tmpdir();
   assert.equal(decidePermission({provider:'claude',toolName:'Read',toolInput:{file_path:path.join(tmp,'a.lua')},workspace:tmp,permission:'read-only'}).decision,'allow');
   assert.equal(decidePermission({provider:'claude',toolName:'Edit',toolInput:{file_path:path.join(tmp,'a.lua')},workspace:tmp,permission:'read-only'}).decision,'deny');
@@ -1808,4 +1973,4 @@ if(require.main===module&&process.argv.includes('--permission-hook')){
   const server=http.createServer(request).listen(port,'127.0.0.1');
   const parent=process.ppid;
   setInterval(()=>{try{process.kill(parent,0)}catch{if(active)killTree(active);server.close();server.closeAllConnections()}},1500).unref();
-}else module.exports={chat,probe,agent,validate,validateAgent,normalizeClaudeEvent,normalizeCodexEvent,normalizeAgyEvent,agentCommand,codexAgentCommand,agyAgentCommand,agyMissingFlag,decidePermission,workspaceCheck,collectPathValues,hookTool,formatHookOutput,prepareAgyHooks,restoreAgyHooks,prepareCodexHooks,normalizeEndpoint,startCheckpoint,finalizeCheckpoint,listCheckpoints,rollbackCheckpoint,restoreCheckpointFiles,diffBuffers,diffOps,threadIdValue,parseSkillDocument,loadVendoredSkills,vendoredSkillMeta,readProjectInstructions,buildAgentContext,augmentAgentPrompt,studioMcpServer,studioMcpConfig,studioMcpInfo,studioMcpToolBase,studioMcpToolKind,mcpDisplayName,validateRememberedList,toolRemembered,emitAudit,validateMentionList,listWorkspacePaths,readWorkspaceFile,writeWorkspaceFile,searchWorkspaceFiles,readMentionedFiles,formatMentionText,STUDIO_MCP_SERVER,STUDIO_MCP_TOOLS,bins,request};
+}else module.exports={chat,probe,agent,validate,validateAgent,normalizeClaudeEvent,normalizeCodexEvent,normalizeAgyEvent,agentCommand,codexAgentCommand,agyAgentCommand,agyMissingFlag,decidePermission,workspaceCheck,collectPathValues,hookTool,formatHookOutput,prepareAgyHooks,restoreAgyHooks,prepareAgyMcpConfig,restoreAgyMcpConfig,prepareCodexHooks,normalizeEndpoint,startCheckpoint,finalizeCheckpoint,listCheckpoints,rollbackCheckpoint,restoreCheckpointFiles,diffBuffers,diffOps,threadIdValue,parseSkillDocument,loadVendoredSkills,vendoredSkillMeta,readProjectInstructions,buildAgentContext,augmentAgentPrompt,studioMcpServer,studioMcpConfig,studioMcpInfo,studioMcpToolBase,studioMcpToolKind,mcpDisplayName,validateRememberedList,toolRemembered,emitAudit,validateMentionList,listWorkspacePaths,readWorkspaceFile,writeWorkspaceFile,deleteWorkspaceFile,renameWorkspaceFile,createWorkspaceFile,createWorkspaceFolder,duplicateWorkspaceFile,searchWorkspaceFiles,readMentionedFiles,formatMentionText,STUDIO_MCP_SERVER,STUDIO_MCP_TOOLS,bins,request};

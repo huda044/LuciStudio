@@ -22,8 +22,6 @@ module.exports=function({replace,range}){
     try{mcp=localStorage.getItem('lu.cli.mcp')!=='0'}catch{}
     return {endpoint:saved?.endpoint||endpoint,model:saved?.model||model,apiKey:'',share:false,workspace,agentMode,sandbox:saved?.sandbox||'workspace-write',mode:saved?.mode||'execute',permission,mcp};
   }
-  // Mirror the bridge's server-side normalization so what is saved is what is used:
-  // strip a pasted operation suffix, plus /v1 for Claude (it appends /v1/messages itself).
   function cliNormalize(id,raw){
     let endpoint=String(raw||'').trim().replace(/\\/+$/,'');
     endpoint=endpoint.replace(/(\\/v1\\/messages|\\/chat\\/completions|\\/responses|\\/v1beta)$/i,'').replace(/\\/+$/,'');
@@ -123,6 +121,13 @@ module.exports=function({replace,range}){
   function luciThreadSkillsSet(id,list){try{const m=JSON.parse(localStorage.getItem(luciThreadSkillsKey)||'{}');if(list&&list.length)m[id]=list;else delete m[id];localStorage.setItem(luciThreadSkillsKey,JSON.stringify(m))}catch{}}
   function luciThreadSkillsAdd(id,ids){const cur=luciThreadSkillsGet(id);const next=[...new Set([...cur,...(Array.isArray(ids)?ids:[])])];luciThreadSkillsSet(id,next);return next}
   const luciThreadFilesKey='lu.cli.thread.files';
+  function luciSafeMentionPath(raw){
+    raw=typeof raw==='string'?raw.trim():'';
+    if(!raw||raw.length>1024||raw.indexOf('\\0')>=0)return '';
+    const p=raw.replace(/\\\\/g,'/');
+    if(/^[A-Za-z]:/.test(p)||p[0]==='/'||p.endsWith('/')||p.includes('//')||p.split('/').some(s=>s==='.'||s==='..'))return '';
+    return p;
+  }
   function luciThreadFilesGet(id){try{const m=JSON.parse(localStorage.getItem(luciThreadFilesKey)||'{}');return Array.isArray(m&&m[id])?m[id]:[]}catch{return []}}
   function luciThreadFilesSet(id,list){try{const m=JSON.parse(localStorage.getItem(luciThreadFilesKey)||'{}');if(list&&list.length)m[id]=list;else delete m[id];localStorage.setItem(luciThreadFilesKey,JSON.stringify(m))}catch{}}
   function luciThreadFilesAdd(id,paths){const cur=luciThreadFilesGet(id);const next=[...new Set([...cur,...(Array.isArray(paths)?paths:[])])].slice(0,20);luciThreadFilesSet(id,next);return next}
@@ -137,7 +142,7 @@ module.exports=function({replace,range}){
   const luciThreadPinsKey='lu.cli.thread.pins';
   function luciThreadPinsGet(id){if(!id)return [];try{const m=JSON.parse(localStorage.getItem(luciThreadPinsKey)||'{}');return Array.isArray(m&&m[id])?m[id].filter(x=>typeof x==='string'&&x):[]}catch{return []}}
   function luciThreadPinsSet(id,list){if(!id)return;try{const m=JSON.parse(localStorage.getItem(luciThreadPinsKey)||'{}');const obj=m&&typeof m==='object'&&!Array.isArray(m)?m:{};const arr=Array.isArray(list)?[...new Set(list.filter(x=>typeof x==='string'&&x))]:[];if(arr.length)obj[id]=arr;else delete obj[id];localStorage.setItem(luciThreadPinsKey,JSON.stringify(obj))}catch{}}
-  function luciIsAbsoluteFolderPath(ws){const s=String(ws||'');if(!s||s.length>1024)return false;const c0=s.charCodeAt(0);if(c0===47||c0===92)return true;if(s.length>=3&&/[A-Za-z]/.test(s.charAt(0))&&s.charAt(1)===':'&&(s.charCodeAt(2)===47||s.charCodeAt(2)===92))return true;return false}
+  function luciIsAbsoluteFolderPath(ws){const s=String(ws||'');if(!s||s.length>1024||s.indexOf('\\0')>=0)return false;const c0=s.charCodeAt(0);if(c0===47||c0===92)return true;if(s.length>=3&&/[A-Za-z]/.test(s.charAt(0))&&s.charAt(1)===':'&&(s.charCodeAt(2)===47||s.charCodeAt(2)===92))return true;return false}
   function luciWfFormatBytes(n){
     const v=Number(n)||0;
     if(v<1024)return v+' B';
@@ -151,20 +156,25 @@ module.exports=function({replace,range}){
       :'<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"></path><path d="M14 2v6h6"></path></svg>';
     return s;
   }
-  function luciWfBuildTree(paths){
+  function luciWfBuildTree(paths,dirs){
     const root={type:'dir',name:'',path:'',children:[]};
-    for(const raw of Array.isArray(paths)?paths:[]){
-      const p=String(raw||'');if(!p)continue;
-      const parts=p.split('/');let node=root;
+    const addDir=rel=>{
+      let node=root;if(!rel)return node;
+      const parts=rel.split('/');
       for(let i=0;i<parts.length;i++){
-        const part=parts[i],last=i===parts.length-1,rel=parts.slice(0,i+1).join('/');
-        if(last){node.children.push({type:'file',name:part,path:rel});continue}
-        let dir=null;
+        const part=parts[i],p=parts.slice(0,i+1).join('/');let dir=null;
         for(const c of node.children)if(c.type==='dir'&&c.name===part){dir=c;break}
-        if(!dir){dir={type:'dir',name:part,path:rel,children:[]};node.children.push(dir)}
+        if(!dir){dir={type:'dir',name:part,path:p,children:[]};node.children.push(dir)}
         node=dir;
       }
+      return node;
+    };
+    for(const raw of Array.isArray(paths)?paths:[]){
+      const p=String(raw||'');if(!p)continue;
+      const parts=p.split('/'),name=parts.pop();
+      addDir(parts.join('/')).children.push({type:'file',name,path:p});
     }
+    for(const raw of Array.isArray(dirs)?dirs:[]){const p=String(raw||'');if(p)addDir(p)}
     const sort=node=>{
       node.children.sort((a,b)=>a.type!==b.type?(a.type==='dir'?-1:1):a.name.localeCompare(b.name));
       for(const c of node.children)if(c.type==='dir')sort(c);
@@ -187,19 +197,26 @@ module.exports=function({replace,range}){
     const mark=document.createElement('mark');mark.className='luci-wf-mark';mark.textContent=s.slice(i,i+q.length);el.append(mark);
     if(i+q.length<s.length)el.append(document.createTextNode(s.slice(i+q.length)));
   }
+  let luciWfActiveGuard=null;
   function luciWorkspaceFilesMount(host,getCtx){
     if(!host)return()=>{};
-    let disposed=false,listingStop=null,previewStop=null,contentStop=null,contentTimer=null,saveStop=null;
-    let listingState='idle',listingError='',files=[],truncated=false,details=new Map(),treeRoot=null;
+    let disposed=false,listingStop=null,previewStop=null,contentStop=null,contentTimer=null,saveStop=null,deleteStop=null,renameStop=null,createStop=null;
+    let listingState='idle',listingError='',files=[],folders=[],truncated=false,details=new Map(),treeRoot=null;
     let selectedPath=null,previewState='idle',previewError='',previewData=null,previewLine=null,search='',searchMode='names';
     let contentState='idle',contentError='',contentMatches=[],contentTruncated=false,contentQuery='';
-    let editing=false,editText='',editOriginal='',editDirty=false,saving=false,saveError='';
+    let editing=false,editText='',editOriginal='',editDirty=false,saving=false,saveError='',deleting=false,deleteError='',renaming=false,renameOpen=false,renameValue='',renameError='',renameDup=false,creating=false,createOpen=false,createPath='',createError='',createKind='file';
     let dirtyEl=null,saveErrEl=null,saveBtnEl=null,cancelBtnEl=null;
+    let findQuery='',replaceText='',findIndex=-1;
+    let editorTa=null,findInputEl=null,replaceInputEl=null,findCountEl=null,findPrevEl=null,findNextEl=null,findReplaceEl=null,findAllEl=null;
+    let wrapEnabled=false;try{wrapEnabled=localStorage.getItem('lu.wf.wrap')==='1'}catch{}
+    let codeWrapEl=null,editorWrapEl=null,gutterEl=null,measureEl=null,wrapBtnEl=null,editorResizeObs=null;
     let pinned=[];
     const expanded=new Set();
     let treeEl=null,previewEl=null,pinnedEl=null;
     const ctx=()=>{try{return getCtx()||{}}catch{return {}}};
     const currentThread=()=>{const c=ctx();return typeof c.thread==='string'&&c.thread?c.thread:(luciCtxLatest.threadId||'')};
+    const guard={dirty:()=>!disposed&&editing&&editDirty&&!!selectedPath,path:()=>selectedPath||''};
+    luciWfActiveGuard=guard;
     const stopReq=stop=>{try{if(stop)stop.abort()}catch{}};
     const stateEl=(title,hint)=>{
       const d=document.createElement('div');d.className='luci-wf-state';
@@ -222,7 +239,18 @@ module.exports=function({replace,range}){
     const contentBtn=document.createElement('button');contentBtn.type='button';contentBtn.className='luci-wf-mode-btn';contentBtn.textContent='Contents';contentBtn.title='Search inside file contents';
     namesBtn.addEventListener('click',()=>setSearchMode('names'));
     contentBtn.addEventListener('click',()=>setSearchMode('contents'));
-    modes.append(namesBtn,contentBtn);searchRow.append(searchInput,modes);searchBar.append(searchRow);rootEl.append(searchBar);
+    const folderBtn=document.createElement('button');folderBtn.type='button';folderBtn.className='btn sm luci-wf-new-folder';folderBtn.textContent='New folder';folderBtn.addEventListener('click',()=>openCreate('folder'));
+    const newBtn=document.createElement('button');newBtn.type='button';newBtn.className='btn sm luci-wf-new';newBtn.textContent='New file';newBtn.addEventListener('click',()=>openCreate('file'));
+    const createWrap=document.createElement('div');createWrap.className='luci-wf-findbar luci-wf-createbar';createWrap.style.display='none';
+    const createRow=document.createElement('div');createRow.className='luci-wf-find-row';
+    const createInput=document.createElement('input');createInput.type='text';createInput.className='input mono luci-wf-find-input luci-wf-create-input';createInput.placeholder='Relative path';
+    createInput.addEventListener('input',()=>{createPath=createInput.value;if(createError){createError='';updateCreateUi()}});
+    createInput.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();submitCreate()}else if(ev.key==='Escape'){ev.preventDefault();cancelCreate()}});
+    const createOk=document.createElement('button');createOk.type='button';createOk.className='btn sm primary luci-wf-create-save';createOk.textContent='Create';createOk.addEventListener('click',submitCreate);
+    const createCancel=document.createElement('button');createCancel.type='button';createCancel.className='btn sm luci-wf-create-cancel';createCancel.textContent='Cancel';createCancel.addEventListener('click',cancelCreate);
+    const createErr=document.createElement('div');createErr.className='luci-wf-save-err luci-wf-create-err';createErr.hidden=true;
+    createRow.append(createInput,createOk,createCancel);createWrap.append(createRow,createErr);
+    modes.append(namesBtn,contentBtn);searchRow.append(searchInput,modes,folderBtn,newBtn);searchBar.append(searchRow,createWrap);rootEl.append(searchBar);
     const bodyEl=document.createElement('div');bodyEl.className='luci-wf-body';rootEl.append(bodyEl);
     host.textContent='';host.append(rootEl);
     function setSearchDisabled(disabled){searchInput.disabled=disabled;namesBtn.disabled=disabled;contentBtn.disabled=disabled}
@@ -252,7 +280,7 @@ module.exports=function({replace,range}){
       if(!c.workspace){setSearchDisabled(true);searchInput.value='';search='';cancelContentSearch();treeEl=null;previewEl=null;bodyEl.textContent='';bodyEl.append(stateEl('No workspace set','Set a workspace folder in Thread context or Settings > Agent.'));return}
       if(listingState==='loading'||listingState==='idle'){setSearchDisabled(true);treeEl=null;previewEl=null;bodyEl.textContent='';bodyEl.append(stateEl('Loading workspace files…',''));return}
       if(listingState==='error'){setSearchDisabled(true);treeEl=null;previewEl=null;bodyEl.textContent='';bodyEl.append(stateEl('Could not load workspace files',listingError||''));return}
-      if(!files.length){setSearchDisabled(true);searchInput.value='';search='';cancelContentSearch();treeEl=null;previewEl=null;bodyEl.textContent='';bodyEl.append(stateEl('No files in this workspace',''));return}
+      if(!files.length&&!folders.length){setSearchDisabled(true);searchInput.value='';search='';cancelContentSearch();treeEl=null;previewEl=null;bodyEl.textContent='';bodyEl.append(stateEl('No files in this workspace',''));return}
       setSearchDisabled(false);bodyEl.textContent='';
       const split=document.createElement('div');split.className='luci-wf-split';
       const leftEl=document.createElement('div');leftEl.className='luci-wf-left';
@@ -383,7 +411,7 @@ module.exports=function({replace,range}){
     }
     function renderPreview(){
       if(!previewEl)return;
-      previewEl.textContent='';dirtyEl=null;saveErrEl=null;saveBtnEl=null;cancelBtnEl=null;
+      previewEl.textContent='';dirtyEl=null;saveErrEl=null;saveBtnEl=null;cancelBtnEl=null;codeWrapEl=null;editorWrapEl=null;gutterEl=null;measureEl=null;wrapBtnEl=null;editorTa=null;disposeEditorObserver();
       if(!selectedPath){const e=document.createElement('div');e.className='luci-wf-preview-empty';e.textContent='Select a file to preview.';previewEl.append(e);return}
       const detail=details.get(selectedPath)||{};
       const head=document.createElement('div');head.className='luci-wf-preview-head';
@@ -397,6 +425,7 @@ module.exports=function({replace,range}){
       if(oversized){const tag=document.createElement('span');tag.className='luci-wf-tag big';tag.textContent='oversized';meta.append(tag)}
       if(previewData&&previewData.truncated&&!oversized){const tag=document.createElement('span');tag.className='luci-wf-tag';tag.textContent='truncated';meta.append(tag)}
       if(previewLine){const tag=document.createElement('span');tag.className='luci-wf-tag line';tag.textContent='line '+previewLine;meta.append(tag)}
+      const wrapBtn=document.createElement('button');wrapBtn.type='button';wrapBtn.className='luci-wf-wrap-btn'+(wrapEnabled?' on':'');wrapBtn.textContent='Wrap';wrapBtn.title='Toggle word wrap';wrapBtn.setAttribute('aria-label','Toggle word wrap');wrapBtn.setAttribute('aria-pressed',wrapEnabled?'true':'false');wrapBtn.addEventListener('click',()=>{wrapEnabled=!wrapEnabled;try{localStorage.setItem('lu.wf.wrap',wrapEnabled?'1':'0')}catch{};updateWrapUi()});meta.append(wrapBtn);wrapBtnEl=wrapBtn;
       if(editing){const dirty=document.createElement('span');dirty.className='luci-wf-tag dirty';dirty.textContent='unsaved';dirty.hidden=!editDirty;meta.append(dirty);dirtyEl=dirty}
       info.append(meta);
       const actions=document.createElement('div');actions.className='luci-wf-actions';
@@ -411,18 +440,61 @@ module.exports=function({replace,range}){
         const canEdit=previewState==='ready'&&!binary&&!oversized;edit.disabled=!canEdit;
         edit.title=canEdit?'Edit this file':previewState==='ready'&&binary?'Binary files cannot be edited':previewState==='ready'&&oversized?'Oversized files cannot be edited':'Load the file before editing';
         edit.addEventListener('click',startEdit);
+        const copy=document.createElement('button');copy.type='button';copy.className='btn sm luci-wf-copy';copy.textContent='Copy';copy.disabled=!(previewState==='ready'&&!binary&&previewData&&typeof previewData.text==='string');copy.onclick=()=>copyPreviewText(copy);
         const pin=document.createElement('button');pin.type='button';pin.className='btn sm luci-wf-pin'+(isPinned(selectedPath)?' on':'');pin.textContent=isPinned(selectedPath)?'Unpin':'Pin';pin.title=isPinned(selectedPath)?'Unpin this file':'Pin this file to the top of the Files panel';pin.disabled=!currentThread();
         pin.addEventListener('click',()=>setPinned(selectedPath,!isPinned(selectedPath)));
         const mention=document.createElement('button');mention.type='button';mention.className='btn sm primary luci-wf-mention';mention.textContent='Mention';mention.title='Attach this file to the composer as an @ mention';mention.disabled=!currentThread();
         mention.addEventListener('click',()=>mentionFile(selectedPath));
-        actions.append(edit,pin,mention);
+        const dup=document.createElement('button');dup.type='button';dup.className='btn sm luci-wf-duplicate';dup.textContent='Duplicate';dup.disabled=renaming||deleting;dup.addEventListener('click',()=>openRename('duplicate'));
+        const ren=document.createElement('button');ren.type='button';ren.className='btn sm luci-wf-rename';ren.textContent=renaming?'Renaming…':'Rename';ren.disabled=renaming||deleting;ren.addEventListener('click',()=>openRename('rename'));
+        const del=document.createElement('button');del.type='button';del.className='btn sm luci-wf-delete';del.textContent=deleting?'Deleting…':'Delete';del.title='Delete this file';del.disabled=deleting||renaming;del.addEventListener('click',deleteSelectedFile);
+        actions.append(edit,copy,pin,mention,dup,ren,del);
       }
       head.append(info,actions);previewEl.append(head);
+      if(!editing&&renameOpen){
+        const bar=document.createElement('div');bar.className='luci-wf-findbar luci-wf-renamebar';
+        const row=document.createElement('div');row.className='luci-wf-find-row';
+        const inp=document.createElement('input');inp.type='text';inp.className='input mono luci-wf-find-input luci-wf-rename-input';inp.value=renameValue;inp.disabled=renaming;
+        inp.addEventListener('input',()=>{renameValue=inp.value;if(renameError){renameError='';const e=previewEl.querySelector('.luci-wf-rename-err');if(e)e.remove()}});
+        inp.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();submitRename()}else if(ev.key==='Escape'){ev.preventDefault();cancelRename()}});
+        const ok=document.createElement('button');ok.type='button';ok.className='btn sm primary luci-wf-rename-save';ok.textContent=renameDup?'Duplicate':'Rename';ok.disabled=renaming;ok.addEventListener('click',submitRename);
+        const cancel=document.createElement('button');cancel.type='button';cancel.className='btn sm luci-wf-rename-cancel';cancel.textContent='Cancel';cancel.disabled=renaming;cancel.addEventListener('click',cancelRename);
+        row.append(inp,ok,cancel);bar.append(row);previewEl.append(bar);
+      }
+      if(!editing&&renameError){const err=document.createElement('div');err.className='luci-wf-save-err luci-wf-rename-err';err.textContent=renameError;previewEl.append(err)}
+      if(!editing&&deleteError){const err=document.createElement('div');err.className='luci-wf-save-err luci-wf-delete-err';err.textContent=deleteError;previewEl.append(err)}
       if(editing){
         const err=document.createElement('div');err.className='luci-wf-save-err';err.hidden=!saveError;err.textContent=saveError;saveErrEl=err;previewEl.append(err);
-        const ta=document.createElement('textarea');ta.className='luci-wf-editor mono';ta.spellcheck=false;ta.setAttribute('aria-label','Edit '+selectedPath);ta.value=editText;
-        ta.addEventListener('input',()=>{editText=ta.value;editDirty=editText!==editOriginal;if(dirtyEl)dirtyEl.hidden=!editDirty});
-        previewEl.append(ta);
+        const findBar=document.createElement('div');findBar.className='luci-wf-findbar';
+        const findRow=document.createElement('div');findRow.className='luci-wf-find-row';
+        const findInput=document.createElement('input');findInput.type='text';findInput.className='input mono luci-wf-find-input luci-wf-find';findInput.placeholder='Find';findInput.setAttribute('aria-label','Find in file');findInput.setAttribute('autocomplete','off');findInput.setAttribute('spellcheck','false');findInput.value=findQuery;findInputEl=findInput;
+        const prevBtn=document.createElement('button');prevBtn.type='button';prevBtn.className='btn sm luci-wf-find-prev';prevBtn.textContent='Prev';prevBtn.title='Previous match';prevBtn.setAttribute('aria-label','Previous match');findPrevEl=prevBtn;
+        const nextBtn=document.createElement('button');nextBtn.type='button';nextBtn.className='btn sm luci-wf-find-next';nextBtn.textContent='Next';nextBtn.title='Next match';nextBtn.setAttribute('aria-label','Next match');findNextEl=nextBtn;
+        const count=document.createElement('span');count.className='luci-wf-find-count';count.setAttribute('aria-live','polite');findCountEl=count;
+        findRow.append(findInput,prevBtn,nextBtn,count);
+        const replaceRow=document.createElement('div');replaceRow.className='luci-wf-find-row';
+        const replaceInput=document.createElement('input');replaceInput.type='text';replaceInput.className='input mono luci-wf-replace-input luci-wf-replace';replaceInput.placeholder='Replace';replaceInput.setAttribute('aria-label','Replace with');replaceInput.setAttribute('autocomplete','off');replaceInput.setAttribute('spellcheck','false');replaceInput.value=replaceText;replaceInputEl=replaceInput;
+        const replaceBtn=document.createElement('button');replaceBtn.type='button';replaceBtn.className='btn sm luci-wf-find-replace';replaceBtn.textContent='Replace';replaceBtn.title='Replace this match';findReplaceEl=replaceBtn;
+        const allBtn=document.createElement('button');allBtn.type='button';allBtn.className='btn sm luci-wf-find-all';allBtn.textContent='Replace All';allBtn.title='Replace all matches';findAllEl=allBtn;
+        replaceRow.append(replaceInput,replaceBtn,allBtn);
+        findBar.append(findRow,replaceRow);previewEl.append(findBar);
+        const editorWrap=document.createElement('div');editorWrap.className='luci-wf-editorwrap'+(wrapEnabled?' wrap':'');editorWrapEl=editorWrap;
+        const gutter=document.createElement('div');gutter.className='luci-wf-gutter';gutter.setAttribute('aria-hidden','true');gutterEl=gutter;
+        const measure=document.createElement('div');measure.className='luci-wf-measure';measure.setAttribute('aria-hidden','true');measureEl=measure;
+        const ta=document.createElement('textarea');ta.className='luci-wf-editor mono';ta.spellcheck=false;ta.setAttribute('aria-label','Edit '+selectedPath);ta.setAttribute('wrap',wrapEnabled?'soft':'off');ta.value=editText;editorTa=ta;
+        ta.addEventListener('input',()=>{editText=ta.value;editDirty=editText!==editOriginal;if(dirtyEl)dirtyEl.hidden=!editDirty;if(findQuery)updateFindCount();updateEditorGutter()});
+        ta.addEventListener('scroll',()=>{if(gutterEl)gutterEl.scrollTop=ta.scrollTop});
+        editorWrap.append(gutter,measure,ta);previewEl.append(editorWrap);
+        if(typeof ResizeObserver==='function'){
+          try{editorResizeObs=new ResizeObserver(()=>{if(editorTa)updateEditorGutter()});editorResizeObs.observe(editorWrap);editorResizeObs.observe(ta)}catch{}
+        }
+        findInput.addEventListener('input',()=>{findQuery=findInput.value||'';const list=findMatchesIn(ta.value,findQuery);if(findQuery&&list.length)selectFindMatch(list,0,false);else{findIndex=-1;updateFindCount(list)}});
+        replaceInput.addEventListener('input',()=>{replaceText=replaceInput.value||''});
+        prevBtn.addEventListener('click',()=>findStep(-1));
+        nextBtn.addEventListener('click',()=>findStep(1));
+        replaceBtn.addEventListener('click',()=>findReplaceOne());
+        allBtn.addEventListener('click',()=>findReplaceAll());
+        updateFindCount();updateEditorGutter();
         try{ta.focus();ta.setSelectionRange(ta.value.length,ta.value.length)}catch{}
         return;
       }
@@ -443,31 +515,261 @@ module.exports=function({replace,range}){
       if(data.oversized||data.truncated){const note=document.createElement('div');note.className='luci-wf-trunc';note.textContent=data.oversized?'Oversized file — showing a capped preview.':'Preview truncated.';previewEl.append(note)}
       const text=typeof data.text==='string'?data.text:'';
       if(!text){const e=document.createElement('div');e.className='luci-wf-preview-empty';e.textContent='(empty file)';previewEl.append(e);return}
-      const pre=document.createElement('pre');pre.className='luci-wf-code';pre.textContent=text;
-      if(previewLine)pre.dataset.line=String(previewLine);
-      previewEl.append(pre);
+      const codeWrap=document.createElement('div');codeWrap.className='luci-wf-codewrap'+(wrapEnabled?' wrap':'');codeWrapEl=codeWrap;
+      const lines=text.split('\\n');
+      for(let i=0;i<lines.length;i++){
+        let lineText=lines[i];
+        if(lineText.length&&lineText.charCodeAt(lineText.length-1)===13)lineText=lineText.slice(0,-1);
+        const row=document.createElement('div');row.className='luci-wf-coderow';row.dataset.line=String(i+1);
+        const ln=document.createElement('span');ln.className='luci-wf-codeln';ln.textContent=String(i+1);row.append(ln);
+        const codeText=document.createElement('span');codeText.className='luci-wf-codetext';codeText.textContent=lineText;row.append(codeText);
+        codeWrap.append(row);
+      }
+      previewEl.append(codeWrap);
       if(previewLine){
         try{
-          const lh=parseFloat(getComputedStyle(pre).lineHeight)||16.5;
-          const max=Math.max(0,pre.scrollHeight-pre.clientHeight);
-          pre.scrollTop=Math.min(max,Math.max(0,(previewLine-1)*lh-16));
+          const targetRow=codeWrap.querySelector('.luci-wf-coderow[data-line="'+previewLine+'"]');
+          if(targetRow){const wr=codeWrap.getBoundingClientRect(),rr=targetRow.getBoundingClientRect();codeWrap.scrollTop=Math.max(0,codeWrap.scrollTop+(rr.top-wr.top)-24)}
         }catch{}
       }
     }
+    function findMatchesIn(value,query){
+      const q=String(query||'');if(!q)return [];
+      const hay=String(value||'').toLowerCase(),needle=q.toLowerCase(),out=[];
+      let from=0;
+      for(;;){const i=hay.indexOf(needle,from);if(i<0)break;out.push(i);from=i+needle.length}
+      return out;
+    }
+    function updateFindCount(list){
+      const matches=Array.isArray(list)?list:findMatchesIn(editorTa?editorTa.value:'',findQuery);
+      if(!findQuery){findIndex=-1;if(findCountEl){findCountEl.textContent='';findCountEl.className='luci-wf-find-count'}}
+      else if(!matches.length){findIndex=-1;if(findCountEl){findCountEl.textContent='No matches';findCountEl.className='luci-wf-find-count none'}}
+      else{
+        if(findIndex<0||findIndex>=matches.length)findIndex=findIndex>=matches.length?matches.length-1:0;
+        if(findCountEl){findCountEl.textContent=(findIndex+1)+' / '+matches.length;findCountEl.className='luci-wf-find-count'}
+      }
+      const has=!!findQuery&&matches.length>0;
+      if(findPrevEl)findPrevEl.disabled=!has;
+      if(findNextEl)findNextEl.disabled=!has;
+      if(findReplaceEl)findReplaceEl.disabled=!has;
+      if(findAllEl)findAllEl.disabled=!has;
+      return matches;
+    }
+    function selectFindMatch(matches,index,focusEditor){
+      if(!matches||!matches.length||!editorTa||!findQuery){findIndex=-1;updateFindCount(matches||[]);return}
+      const i=((index%matches.length)+matches.length)%matches.length;
+      findIndex=i;
+      const start=matches[i],end=start+findQuery.length;
+      try{
+        if(focusEditor!==false)editorTa.focus();
+        editorTa.setSelectionRange(start,end);
+        if(!wrapEnabled){
+          const line=editorTa.value.slice(0,start).split('\\n').length;
+          const lh=parseFloat(getComputedStyle(editorTa).lineHeight)||16.5;
+          const top=(line-1)*lh;
+          if(top<editorTa.scrollTop||top>editorTa.scrollTop+editorTa.clientHeight-lh)editorTa.scrollTop=Math.max(0,top-24);
+        }
+      }catch{}
+      updateFindCount(matches);
+    }
+    function findStep(delta){
+      if(!editorTa)return;
+      const matches=findMatchesIn(editorTa.value,findQuery);
+      if(!matches.length){updateFindCount(matches);return}
+      const idx=findIndex<0?(delta>0?0:matches.length-1):((findIndex+delta)%matches.length+matches.length)%matches.length;
+      selectFindMatch(matches,idx);
+    }
+    function setEditorText(value,caret){
+      if(!editorTa)return;
+      editorTa.value=value;editText=value;editDirty=editText!==editOriginal;if(dirtyEl)dirtyEl.hidden=!editDirty;
+      if(typeof caret==='number'){try{editorTa.setSelectionRange(caret,caret)}catch{}}
+      updateEditorGutter();
+    }
+    function findReplaceOne(){
+      if(!editorTa||!findQuery)return;
+      const value=editorTa.value,matches=findMatchesIn(value,findQuery);
+      if(!matches.length){updateFindCount(matches);return}
+      let start=-1;
+      const s=editorTa.selectionStart,e=editorTa.selectionEnd;
+      if(e-s===findQuery.length&&value.slice(s,e).toLowerCase()===findQuery.toLowerCase())start=s;
+      else start=matches[findIndex>=0&&findIndex<matches.length?findIndex:0];
+      const next=value.slice(0,start)+replaceText+value.slice(start+findQuery.length),caret=start+replaceText.length;
+      setEditorText(next,caret);
+      const after=findMatchesIn(next,findQuery);
+      if(after.length){let idx=after.findIndex(pos=>pos>=caret);if(idx<0)idx=0;selectFindMatch(after,idx)}
+      else{findIndex=-1;updateFindCount(after);try{editorTa.focus()}catch{}}
+    }
+    function findReplaceAll(){
+      if(!editorTa||!findQuery)return;
+      const value=editorTa.value,matches=findMatchesIn(value,findQuery);
+      if(!matches.length){updateFindCount(matches);return}
+      const qLen=findQuery.length;let out='',last=0;
+      for(const pos of matches){out+=value.slice(last,pos)+replaceText;last=pos+qLen}
+      out+=value.slice(last);
+      const scroll=editorTa.scrollTop;
+      setEditorText(out,Math.min(out.length,matches[0]+replaceText.length));
+      try{editorTa.scrollTop=scroll}catch{}
+      const after=findMatchesIn(out,findQuery);
+      if(after.length)selectFindMatch(after,0);
+      else{findIndex=-1;updateFindCount(after);try{editorTa.focus()}catch{}}
+    }
+    function disposeEditorObserver(){
+      if(editorResizeObs){try{editorResizeObs.disconnect()}catch{};editorResizeObs=null}
+    }
+    function updateWrapUi(){
+      if(wrapBtnEl){wrapBtnEl.className='luci-wf-wrap-btn'+(wrapEnabled?' on':'');wrapBtnEl.setAttribute('aria-pressed',wrapEnabled?'true':'false')}
+      if(editorWrapEl){editorWrapEl.classList.toggle('wrap',wrapEnabled);if(editorTa)editorTa.setAttribute('wrap',wrapEnabled?'soft':'off');updateEditorGutter()}
+      if(codeWrapEl)codeWrapEl.classList.toggle('wrap',wrapEnabled);
+    }
+    function updateEditorGutter(){
+      if(!editorTa||!gutterEl)return;
+      const lines=editorTa.value.split('\\n');
+      if(!wrapEnabled){
+        const nums=[];for(let i=0;i<lines.length;i++)nums.push(String(i+1));
+        gutterEl.textContent=nums.join('\\n');
+        gutterEl.scrollTop=editorTa.scrollTop;
+        return;
+      }
+      if(!measureEl)return;
+      const cs=getComputedStyle(editorTa),padL=parseFloat(cs.paddingLeft)||0,padR=parseFloat(cs.paddingRight)||0;
+      const width=Math.max(20,editorTa.clientWidth-padL-padR);
+      measureEl.style.width=width+'px';measureEl.style.fontSize=cs.fontSize;measureEl.style.fontFamily=cs.fontFamily;measureEl.style.fontWeight=cs.fontWeight;measureEl.style.fontStyle=cs.fontStyle;measureEl.style.lineHeight=cs.lineHeight;measureEl.style.letterSpacing=cs.letterSpacing;measureEl.style.tabSize=cs.tabSize||'2';
+      measureEl.textContent='';
+      const divs=[],frag=document.createDocumentFragment();
+      for(let i=0;i<lines.length;i++){
+        let text=lines[i];
+        if(text.length&&text.charCodeAt(text.length-1)===13)text=text.slice(0,-1);
+        const d=document.createElement('div');d.textContent=text||' ';frag.append(d);divs.push(d);
+      }
+      measureEl.append(frag);
+      const lh=parseFloat(cs.lineHeight)||16.5,nums=[];
+      for(let i=0;i<divs.length;i++){
+        const h=divs[i].getBoundingClientRect().height||lh,rows=Math.max(1,Math.round(h/lh));
+        nums.push(String(i+1));
+        for(let r=1;r<rows;r++)nums.push('');
+      }
+      gutterEl.textContent=nums.join('\\n');
+      gutterEl.scrollTop=editorTa.scrollTop;
+    }
+    function copyPreviewText(b){
+      const d=previewData;
+      if(!d||d.binary||typeof d.text!=='string')return;
+      const t=d.text,done=()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1400)};
+      const fb=()=>{try{const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0';document.body.appendChild(a);a.select();let ok=false;try{ok=document.execCommand('copy')}finally{a.remove()}if(ok)done()}catch{}};
+      try{navigator.clipboard.writeText(t).then(done,fb)}catch{fb()}
+    }
+    function openRename(kind){
+      if(disposed||!selectedPath||saving||deleting||renaming)return;
+      renameDup=kind==='duplicate';
+      let value=selectedPath;
+      if(renameDup){value=selectedPath+'.copy';let n=2;while(files.includes(value)||folders.includes(value))value=selectedPath+'.copy '+(n++)}
+      renameOpen=true;renameValue=value;renameError='';deleteError='';renderPreview();
+      const el=previewEl.querySelector('.luci-wf-rename-input');if(el){el.focus();el.select()}
+    }
+    function cancelRename(){if(disposed||renaming)return;renameOpen=false;renameError='';renderPreview()}
+    function updateCreateUi(){
+      createWrap.style.display=createOpen?'':'none';
+      if(createInput.value!==createPath)createInput.value=createPath;
+      createInput.disabled=createOk.disabled=createCancel.disabled=creating;createOk.textContent=creating?'Creating…':'Create';
+      createErr.hidden=!createError;createErr.textContent=createError;
+      newBtn.disabled=folderBtn.disabled=creating||!String(ctx().workspace||'').trim();
+    }
+    function openCreate(kind){
+      if(disposed||creating||!String(ctx().workspace||'').trim())return;
+      createKind=kind==='folder'?'folder':'file';
+      createOpen=true;createError='';updateCreateUi();
+      try{createInput.focus();createInput.select()}catch{}
+    }
+    function cancelCreate(){
+      if(disposed||creating)return;
+      createOpen=false;createError='';createPath='';updateCreateUi();
+    }
+    function submitCreate(){
+      if(disposed||creating)return;
+      const c=ctx(),ws=String(c.workspace||'').trim(),folder=createKind==='folder';
+      if(!ws){createError='No workspace set.';updateCreateUi();return}
+      const path=String(createPath||'').trim();
+      if(!path){createError='Enter a path.';updateCreateUi();return}
+      if(editing&&editDirty&&typeof window!=='undefined'&&typeof window.confirm==='function'&&!window.confirm('Discard unsaved changes to '+selectedPath+'?'))return;
+      createPath=path;creating=true;createError='';updateCreateUi();
+      stopReq(createStop);createStop=new AbortController();
+      const stop=createStop;
+      cliRequest({workspace:ws,path},AbortSignal.any([stop.signal,AbortSignal.timeout(8000)]),folder?'workspace-folder':'workspace-create').then(d=>{
+        if(disposed||createStop!==stop)return;
+        createStop=null;creating=false;createOpen=false;createError='';createPath='';updateCreateUi();
+        const next=d&&typeof d.path==='string'&&d.path?d.path:path;
+        loadListing(next);
+      }).catch(err=>{
+        if(disposed||createStop!==stop)return;
+        createStop=null;creating=false;
+        createError=(err&&err.message)||'Request failed.';updateCreateUi();
+      });
+    }
+    function submitRename(){
+      if(disposed||!selectedPath||saving||deleting||renaming)return;
+      const c=ctx(),ws=String(c.workspace||'').trim();
+      if(!ws){renameError='No workspace set.';renderPreview();return}
+      const from=selectedPath,to=String(renameValue||'').trim();
+      if(!to){renameError='Enter a file path.';renderPreview();return}
+      renameValue=to;renaming=true;renameError='';deleteError='';renderPreview();
+      stopReq(previewStop);previewStop=null;stopReq(renameStop);renameStop=new AbortController();
+      const stop=renameStop,thread=currentThread(),dup=renameDup;
+      cliRequest({workspace:ws,path:from,to},AbortSignal.any([stop.signal,AbortSignal.timeout(8000)]),dup?'workspace-duplicate':'workspace-rename').then(d=>{
+        if(disposed||renameStop!==stop)return;
+        renameStop=null;renaming=false;renameOpen=false;renameError='';deleteError='';
+        const next=d&&typeof d.path==='string'&&d.path?d.path:to;
+        if(!dup&&pinned.includes(from)){pinned=pinned.map(x=>x===from?next:x);if(thread)luciThreadPinsSet(thread,pinned)}
+        if(!dup&&thread){const mentioned=luciThreadFilesGet(thread);if(mentioned.includes(from))luciThreadFilesSet(thread,mentioned.map(x=>x===from?next:x))}
+        renderThreadContext(luciCtxLatest.threadId,luciCtxLatest.attached,luciCtxLatest.skills);loadListing(next);
+      }).catch(err=>{
+        if(disposed||renameStop!==stop)return;
+        renameStop=null;renaming=false;
+        renameError=(err&&err.message)||'Request failed.';renderPreview();
+      });
+    }
+    function deleteSelectedFile(){
+      if(disposed||!selectedPath||saving||deleting||renaming)return;
+      const c=ctx(),ws=String(c.workspace||'').trim();
+      if(!ws){deleteError='No workspace set.';renderPreview();return}
+      const path=selectedPath,thread=currentThread();
+      if(typeof window!=='undefined'&&typeof window.confirm==='function'&&!window.confirm('Delete '+path+' from the workspace? This cannot be undone.'))return;
+      deleting=true;deleteError='';renameOpen=false;renameError='';renderPreview();
+      stopReq(previewStop);previewStop=null;
+      stopReq(deleteStop);deleteStop=new AbortController();
+      const stop=deleteStop;
+      cliRequest({workspace:ws,path},AbortSignal.any([stop.signal,AbortSignal.timeout(8000)]),'workspace-delete').then(()=>{
+        if(disposed||deleteStop!==stop)return;
+        deleteStop=null;deleting=false;deleteError='';
+        if(pinned.includes(path)){pinned=pinned.filter(x=>x!==path);if(thread)luciThreadPinsSet(thread,pinned)}
+        if(thread){const mentioned=luciThreadFilesGet(thread);if(mentioned.includes(path))luciThreadFilesSet(thread,mentioned.filter(x=>x!==path))}
+        selectedPath=null;previewLine=null;previewState='idle';previewData=null;previewError='';
+        renderThreadContext(luciCtxLatest.threadId,luciCtxLatest.attached,luciCtxLatest.skills);
+        loadListing();
+      }).catch(err=>{
+        if(disposed||deleteStop!==stop)return;
+        deleteStop=null;deleting=false;
+        if(err&&err.name==='AbortError')return;
+        deleteError=(err&&err.message)||'Could not delete this file.';renderPreview();
+      });
+    }
     function resetEdit(){
-      stopReq(saveStop);saveStop=null;
+      stopReq(saveStop);saveStop=null;disposeEditorObserver();
       editing=false;editText='';editOriginal='';editDirty=false;saving=false;saveError='';
       dirtyEl=null;saveErrEl=null;saveBtnEl=null;cancelBtnEl=null;
+      deleteError='';
+      findQuery='';replaceText='';findIndex=-1;editorTa=null;findInputEl=null;replaceInputEl=null;findCountEl=null;findPrevEl=null;findNextEl=null;findReplaceEl=null;findAllEl=null;
     }
     function startEdit(){
-      if(disposed||saving||!selectedPath||previewState!=='ready')return;
+      if(disposed||saving||deleting||renaming||!selectedPath||previewState!=='ready')return;
       const data=previewData||{};
       if(data.binary||data.oversized)return;
+      findQuery='';replaceText='';findIndex=-1;deleteError='';renameOpen=false;renameError='';
       editing=true;editText=typeof data.text==='string'?data.text:'';editOriginal=editText;editDirty=false;saveError='';
       renderPreview();
     }
     function cancelEdit(){
       if(disposed||saving)return;
+      findQuery='';replaceText='';findIndex=-1;
       editing=false;editText='';editOriginal='';editDirty=false;saveError='';
       renderPreview();
     }
@@ -499,13 +801,14 @@ module.exports=function({replace,range}){
       });
     }
     function selectFile(path,line){
-      if(disposed||saving)return;
+      if(disposed||saving||deleting||renaming)return;
       if(editing&&path===selectedPath&&(line==null||line===previewLine))return;
       if(editing&&editDirty){
         const msg='Discard unsaved changes to '+selectedPath+'?';
         if(typeof window!=='undefined'&&typeof window.confirm==='function'&&!window.confirm(msg))return;
       }
       if(editing)resetEdit();
+      renameOpen=false;renameError='';
       selectedPath=path;previewLine=typeof line==='number'&&line>0?line:null;previewState='loading';previewError='';previewData=null;
       stopReq(previewStop);previewStop=new AbortController();
       renderLeft();renderPreview();
@@ -523,10 +826,10 @@ module.exports=function({replace,range}){
         previewState='error';previewError=(err&&err.message)||'File is unreadable.';renderPreview();
       });
     }
-    function loadListing(){
+    function loadListing(selectAfter){
       const c=ctx(),ws=String(c.workspace||'').trim();
-      stopReq(listingStop);stopReq(previewStop);cancelContentSearch();resetEdit();
-      listingState='loading';listingError='';files=[];truncated=false;details=new Map();treeRoot=null;selectedPath=null;previewLine=null;previewState='idle';previewData=null;previewError='';expanded.clear();pinned=[];
+      stopReq(listingStop);stopReq(previewStop);stopReq(deleteStop);stopReq(renameStop);stopReq(createStop);deleteStop=null;renameStop=null;createStop=null;deleting=false;deleteError='';renaming=false;renameOpen=false;renameError='';creating=false;createOpen=false;createPath='';createError='';updateCreateUi();cancelContentSearch();resetEdit();
+      listingState='loading';listingError='';files=[];folders=[];truncated=false;details=new Map();treeRoot=null;selectedPath=null;previewLine=null;previewState='idle';previewData=null;previewError='';expanded.clear();pinned=[];
       contentState='idle';contentError='';contentMatches=[];contentTruncated=false;contentQuery='';
       if(!ws){listingState='noworkspace';renderMain();return}
       const stop=new AbortController();listingStop=stop;
@@ -534,13 +837,24 @@ module.exports=function({replace,range}){
       cliRequest({workspace:ws,details:true},AbortSignal.any([stop.signal,AbortSignal.timeout(5000)]),'workspace-files').then(d=>{
         if(disposed||listingStop!==stop)return;
         files=Array.isArray(d&&d.files)?d.files.map(String):[];
+        folders=Array.isArray(d&&d.dirs)?d.dirs.map(String):[];
         truncated=!!(d&&d.truncated);details=new Map();
         if(d&&Array.isArray(d.details))for(const item of d.details){if(item&&typeof item.path==='string')details.set(item.path,{path:item.path,bytes:Number(item.bytes)||0,binary:!!item.binary,oversized:!!item.oversized})}
         const thread=currentThread();
         pinned=thread?luciThreadPinsGet(thread):[];
         const fileSet=new Set(files),kept=pinned.filter(p=>fileSet.has(p));
         if(kept.length!==pinned.length){pinned=kept;if(thread)luciThreadPinsSet(thread,pinned)}
-        treeRoot=luciWfBuildTree(files);listingState='ready';renderMain();
+        treeRoot=luciWfBuildTree(files,folders);listingState='ready';renderMain();
+        if(searchMode==='contents'&&String(search||'').trim())scheduleContentSearch();
+        if(selectAfter){
+          const isFile=files.includes(selectAfter),isDir=folders.includes(selectAfter);
+          if(isFile||isDir){
+            const parts=selectAfter.split('/');let dir='';const n=isFile?parts.length-1:parts.length;
+            for(let i=0;i<n;i++){dir=dir?dir+'/'+parts[i]:parts[i];expanded.add(dir)}
+            if(searchMode==='names'&&(isDir||parts.length>1))renderTree();
+            if(isFile)selectFile(selectAfter);
+          }
+        }
       }).catch(err=>{
         if(disposed||listingStop!==stop)return;
         if(err&&err.name==='AbortError')return;
@@ -549,7 +863,7 @@ module.exports=function({replace,range}){
     }
     applyModeUi();
     loadListing();
-    return ()=>{disposed=true;cancelContentSearch();stopReq(listingStop);stopReq(previewStop);stopReq(saveStop);try{host.textContent=''}catch{}};
+    return ()=>{disposed=true;if(luciWfActiveGuard===guard)luciWfActiveGuard=null;cancelContentSearch();stopReq(listingStop);stopReq(previewStop);stopReq(saveStop);stopReq(deleteStop);stopReq(renameStop);stopReq(createStop);disposeEditorObserver();try{host.textContent=''}catch{}};
   }
   function LuciWorkspaceFilesPanel(){
     const hostRef=L.useRef(null);
@@ -560,10 +874,34 @@ module.exports=function({replace,range}){
       let cleanup=null;
       const open=()=>{if(cleanup)cleanup();cleanup=luciWorkspaceFilesMount(host,()=>({thread:luciCtxLatest.threadId||null,workspace:luciCurrentWorkspace(luciCtxLatest.threadId)}))};
       open();
-      const onRefresh=()=>open();
+      const confirmDiscard=()=>{
+        const g=luciWfActiveGuard;
+        return !g||!g.dirty()||typeof window==='undefined'||typeof window.confirm!=='function'||window.confirm('Discard unsaved changes to '+g.path()+'?');
+      };
+      const block=ev=>{ev.preventDefault();ev.stopPropagation();ev.stopImmediatePropagation()};
+      const onClick=ev=>{
+        const g=luciWfActiveGuard;if(!g||!g.dirty()||ev.defaultPrevented)return;
+        const t=ev.target;if(!t||!t.closest||t.closest('.luci-wf-pane,input,textarea,select'))return;
+        if(!t.closest('.th-row:not(.on),.tab:not(.on),[role="tab"]:not(.on)')){
+          const b=t.closest('button,.icon-btn,[role="button"]');if(!b)return;
+          const s=((b.getAttribute('title')||'')+' '+(b.getAttribute('aria-label')||'')+' '+(b.textContent||'')).toLowerCase();
+          if(!/(new|hide|show) thread|import a thread|sidebar|inspector|panel/.test(s))return;
+        }
+        if(!confirmDiscard())block(ev);
+      };
+      const onUnload=ev=>{const g=luciWfActiveGuard;if(g&&g.dirty()){ev.preventDefault();ev.returnValue=''}};
+      const onKey=ev=>{
+        if(!(ev.ctrlKey||ev.metaKey)||ev.altKey||ev.shiftKey||String(ev.key||'').toLowerCase()!=='n')return;
+        const g=luciWfActiveGuard;if(!g||!g.dirty())return;
+        if(!confirmDiscard())block(ev);
+      };
+      const onRefresh=()=>{if(confirmDiscard())open()};
+      document.addEventListener('click',onClick,true);
+      document.addEventListener('keydown',onKey,true);
+      window.addEventListener('beforeunload',onUnload);
       window.addEventListener('luci-workspace-changed',onRefresh);
       window.addEventListener('lu-cli-saved',onRefresh);
-      return()=>{window.removeEventListener('luci-workspace-changed',onRefresh);window.removeEventListener('lu-cli-saved',onRefresh);if(cleanup)cleanup()};
+      return()=>{document.removeEventListener('click',onClick,true);document.removeEventListener('keydown',onKey,true);window.removeEventListener('beforeunload',onUnload);window.removeEventListener('luci-workspace-changed',onRefresh);window.removeEventListener('lu-cli-saved',onRefresh);if(cleanup)cleanup()};
     },[threadId,workspace]);
     return L.createElement('div',{className:'luci-wf-host',ref:hostRef});
   }
@@ -581,7 +919,7 @@ module.exports=function({replace,range}){
   }
   function luciSyncRememberedMcp(threadId){
     if(!threadId)return;
-    cliRequest({remembered:luciThreadMcpAllowedGet(threadId)},AbortSignal.timeout(3000),'agent-remembered').catch(()=>{});
+    cliRequest({threadId,remembered:luciThreadMcpAllowedGet(threadId)},AbortSignal.timeout(3000),'agent-remembered').catch(()=>{});
   }
   const luciImportedCheckpointsKey='lu.cli.thread.importedCheckpoints';
   function luciImportedCheckpointsGet(id){try{const m=JSON.parse(localStorage.getItem(luciImportedCheckpointsKey)||'{}');return Array.isArray(m&&m[id])?m[id]:[]}catch{return []}}
@@ -618,7 +956,8 @@ module.exports=function({replace,range}){
     while(used.has(id))id=base+'-'+(i++);
     return id;
   }
-  let luciTplOpen=false,luciTplEditId=null,luciTplErr='',luciTplNotice='',luciTplNoticeKind='ok',luciTplPending=null;
+  let luciTplOpen=false,luciTplEditId=null,luciTplErr='',luciTplNotice='',luciTplNoticeKind='ok',luciTplPending=null,luciTplFilter='',luciTplDraftName='',luciTplDraftPrompt='';
+  function luciTplDraftClear(){luciTplDraftName='';luciTplDraftPrompt=''}
   function luciTplSetNotice(text,kind){luciTplNotice=String(text||'');luciTplNoticeKind=kind==='err'?'err':'ok'}
   function luciTplStamp(){
     const d=new Date(),p=n=>String(n).padStart(2,'0');
@@ -693,7 +1032,7 @@ module.exports=function({replace,range}){
     }
     const beforeDefaults=list.length,final=luciTplEnsureDefaults(list),defaultsAdded=final.length-beforeDefaults;
     const ok=luciTemplatesSet(final);
-    luciTplPending=null;luciTplEditId=null;luciTplErr='';
+    luciTplPending=null;luciTplEditId=null;luciTplErr='';luciTplDraftClear();
     if(!ok)luciTplSetNotice('Could not save imported templates.','err');
     else if(replace){let msg='Replaced templates with '+imported.length+' imported template'+(imported.length===1?'':'s')+'.';if(defaultsAdded)msg+=' Kept '+defaultsAdded+' starter default'+(defaultsAdded===1?'':'s')+'.';luciTplSetNotice(msg,'ok')}
     else{let msg='Merged '+imported.length+' template'+(imported.length===1?'':'s')+': '+added+' added, '+updated+' updated.';if(defaultsAdded)msg+=' Restored '+defaultsAdded+' starter default'+(defaultsAdded===1?'':'s')+'.';luciTplSetNotice(msg,'ok')}
@@ -707,7 +1046,7 @@ module.exports=function({replace,range}){
       const file=input.files&&input.files[0];if(!file){cleanup();return}
       if(file.size>2*1024*1024){cleanup();luciTplSetNotice('Import failed: file is too large (max 2 MB).','err');luciTemplateTools();return}
       const reader=new FileReader();
-      reader.onload=()=>{cleanup();try{const arr=luciTplParseImport(String(reader.result||''));luciTplPending=arr;luciTplEditId=null;luciTplErr='';luciTplNotice='';luciTemplateTools()}catch(err){luciTplSetNotice('Import failed: '+((err&&err.message)||'invalid file'),'err');luciTemplateTools()}};
+      reader.onload=()=>{cleanup();try{const arr=luciTplParseImport(String(reader.result||''));luciTplPending=arr;luciTplEditId=null;luciTplDraftClear();luciTplErr='';luciTplNotice='';luciTemplateTools()}catch(err){luciTplSetNotice('Import failed: '+((err&&err.message)||'invalid file'),'err');luciTemplateTools()}};
       reader.onerror=()=>{cleanup();luciTplSetNotice('Import failed: could not read file.','err');luciTemplateTools()};
       reader.readAsText(file);
     });
@@ -722,16 +1061,17 @@ module.exports=function({replace,range}){
     tools.textContent='';
     const bar=document.createElement('div');bar.className='luci-template-bar';
     const manage=document.createElement('button');manage.type='button';manage.className='btn ghost sm';manage.textContent='Templates';manage.title='Manage prompt templates';
-    manage.addEventListener('click',()=>{if(luciTplOpen){luciTplOpen=false;luciTplEditId=null;luciTplErr=''}else{luciTplOpen=true;luciTplEditId=null;luciTplErr=''}luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools()});
+    manage.addEventListener('click',()=>{luciTplOpen=!luciTplOpen;luciTplEditId=null;luciTplErr='';luciTplDraftClear();luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools()});
     const saveCur=document.createElement('button');saveCur.type='button';saveCur.className='btn ghost sm';saveCur.textContent='Save as template';saveCur.title='Save the current composer prompt as a reusable template';
     saveCur.addEventListener('click',()=>{
-      luciTplOpen=true;luciTplEditId=null;luciTplErr='';luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools();
-      const ta=document.querySelector('.composer textarea'),promptEl=document.querySelector('.luci-tpl-prompt');
-      if(ta&&promptEl)promptEl.value=ta.value||'';
+      const ta=document.querySelector('.composer textarea');
+      luciTplOpen=true;luciTplEditId=null;luciTplErr='';luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';
+      luciTplDraftName='';luciTplDraftPrompt=ta&&typeof ta.value==='string'?ta.value:'';
+      luciTemplateTools();
       const nameEl=document.querySelector('.luci-tpl-name');if(nameEl)nameEl.focus();
     });
     bar.append(manage,saveCur);tools.append(bar);
-    if(!luciTplOpen)return;
+    if(!luciTplOpen){luciTplFilter='';return}
     const list=luciTemplatesGet();
     const editor=document.createElement('div');editor.className='luci-tpl-editor';
     const head=document.createElement('div');head.className='luci-tpl-head';
@@ -749,9 +1089,18 @@ module.exports=function({replace,range}){
     });
     const importBtn=document.createElement('button');importBtn.type='button';importBtn.className='btn ghost sm';importBtn.textContent='Import';importBtn.title='Import templates from a JSON bundle';
     importBtn.addEventListener('click',()=>{luciTplNotice='';luciTplPending=null;luciTplPickImport()});
+    const defaultsBtn=document.createElement('button');defaultsBtn.type='button';defaultsBtn.className='btn ghost sm';defaultsBtn.textContent='Restore defaults';defaultsBtn.title='Add missing starter templates back';
+    defaultsBtn.addEventListener('click',()=>{
+      const cur=luciTemplatesGet(),final=luciTplEnsureDefaults(cur),added=final.length-cur.length,ok=luciTemplatesSet(final);
+      luciTplEditId=null;luciTplErr='';luciTplPending=null;luciTplDraftClear();
+      if(!ok)luciTplSetNotice('Could not restore default templates.','err');
+      else if(added)luciTplSetNotice('Restored '+added+' starter default'+(added===1?'':'s')+'.','ok');
+      else luciTplSetNotice('All starter templates are already present.','ok');
+      luciTemplateTools();
+    });
     const close=document.createElement('button');close.type='button';close.className='icon-btn sm';close.title='Close templates';close.textContent='×';
-    close.addEventListener('click',()=>{luciTplOpen=false;luciTplEditId=null;luciTplErr='';luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools()});
-    headActions.append(exportBtn,importBtn,close);head.append(title,headActions);editor.append(head);
+    close.addEventListener('click',()=>{luciTplOpen=false;luciTplEditId=null;luciTplErr='';luciTplDraftClear();luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools()});
+    headActions.append(exportBtn,importBtn,defaultsBtn,close);head.append(title,headActions);editor.append(head);
     if(luciTplNotice){const notice=document.createElement('div');notice.className='luci-tpl-notice'+(luciTplNoticeKind==='err'?' err':'');notice.textContent=luciTplNotice;editor.append(notice)}
     if(luciTplPending){
       const choice=document.createElement('div');choice.className='luci-tpl-import-choice';
@@ -761,8 +1110,14 @@ module.exports=function({replace,range}){
       const cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.className='btn sm';cancelBtn.textContent='Cancel';cancelBtn.addEventListener('click',()=>{luciTplPending=null;luciTemplateTools()});
       choice.append(label,mergeBtn,replaceBtn,cancelBtn);editor.append(choice);
     }
+    const filterRow=document.createElement('div');filterRow.className='luci-wf-find-row luci-tpl-filterbar';
+    const filterInput=document.createElement('input');filterInput.type='text';filterInput.className='input mono luci-wf-find-input luci-tpl-filter';filterInput.placeholder='Filter templates';filterInput.value=luciTplFilter;
+    const filterCount=document.createElement('span');filterCount.className='luci-wf-find-count luci-tpl-filter-count';
+    filterRow.append(filterInput,filterCount);editor.append(filterRow);
     const listEl=document.createElement('div');listEl.className='luci-tpl-list';
     if(!list.length){const empty=document.createElement('div');empty.className='luci-tpl-sub';empty.textContent='No templates yet. Save the current prompt below.';listEl.append(empty)}
+    const noMatches=document.createElement('div');noMatches.className='luci-tpl-sub luci-tpl-no-matches';noMatches.textContent='No templates match.';noMatches.style.display='none';listEl.append(noMatches);
+    const filterRows=[];
     for(const t of list){
       const row=document.createElement('div');row.className='luci-tpl-row';
       const info=document.createElement('div');info.className='luci-tpl-info';
@@ -774,46 +1129,67 @@ module.exports=function({replace,range}){
       info.append(nm,prev);
       const actions=document.createElement('div');actions.className='luci-tpl-actions';
       const ins=document.createElement('button');ins.type='button';ins.className='btn sm';ins.textContent='Insert';ins.title='Insert this template into the composer';
-      ins.addEventListener('click',()=>{const ta=document.querySelector('.composer textarea');if(ta){luciSetTextareaValue(ta,t.text);try{ta.focus();ta.setSelectionRange(t.text.length,t.text.length)}catch{}}luciTplOpen=false;luciTplEditId=null;luciTplErr='';luciTemplateTools()});
+      ins.addEventListener('click',()=>{const ta=document.querySelector('.composer textarea');if(ta){luciSetTextareaValue(ta,t.text);try{ta.focus();ta.setSelectionRange(t.text.length,t.text.length)}catch{}}luciTplOpen=false;luciTplEditId=null;luciTplErr='';luciTplDraftClear();luciTemplateTools()});
       const edit=document.createElement('button');edit.type='button';edit.className='btn sm';edit.textContent='Edit';
-      edit.addEventListener('click',()=>{luciTplEditId=t.id;luciTplErr='';luciTplOpen=true;luciTemplateTools()});
+      edit.addEventListener('click',()=>{luciTplEditId=t.id;luciTplDraftName=t.name;luciTplDraftPrompt=t.text;luciTplErr='';luciTplOpen=true;luciTemplateTools()});
+      const dup=document.createElement('button');dup.type='button';dup.className='btn sm luci-tpl-dup';dup.textContent='Duplicate';dup.title='Duplicate this template';
+      dup.addEventListener('click',()=>{
+        const cur=luciTemplatesGet(),src=cur.find(x=>x.id===t.id)||t,base=String(src.name||'Template').replace(/ copy(?: \\d+)?$/i,''),names=new Set(cur.map(x=>String(x.name||'').toLowerCase()));
+        let name=base+' copy',n=2;while(names.has(name.toLowerCase()))name=base+' copy '+(n++);
+        const copy={id:luciTemplateId(name,cur),name,text:src.text},ok=luciTemplatesSet([...cur,copy]);
+        luciTplNotice='';luciTplErr='';luciTplPending=null;
+        if(ok){luciTplEditId=copy.id;luciTplDraftName=copy.name;luciTplDraftPrompt=copy.text;luciTemplateTools();const el=document.querySelector('.luci-tpl-name');if(el){el.focus();try{el.select()}catch{}}}
+        else{luciTplEditId=null;luciTplDraftClear();luciTplSetNotice('Could not duplicate this template.','err');luciTemplateTools()}
+      });
       const del=document.createElement('button');del.type='button';del.className='btn sm';del.textContent='Delete';
-      del.addEventListener('click',()=>{luciTemplatesSet(luciTemplatesGet().filter(x=>x.id!==t.id));if(luciTplEditId===t.id)luciTplEditId=null;luciTplErr='';luciTplNotice='';luciTemplateTools()});
-      actions.append(ins,edit,del);row.append(info,actions);listEl.append(row);
+      del.addEventListener('click',()=>{luciTemplatesSet(luciTemplatesGet().filter(x=>x.id!==t.id));if(luciTplEditId===t.id){luciTplEditId=null;luciTplDraftClear()}luciTplErr='';luciTplNotice='';luciTemplateTools()});
+      actions.append(ins,edit,dup,del);row.append(info,actions);listEl.append(row);
+      filterRows.push({el:row,hay:(t.name+' '+t.id+' '+t.text).toLowerCase()});
     }
+    const applyFilter=()=>{
+      const q=String(luciTplFilter||'').trim().toLowerCase();let shown=0;
+      for(const r of filterRows){const ok=!q||r.hay.includes(q);r.el.style.display=ok?'':'none';if(ok)shown++}
+      noMatches.style.display=list.length&&q&&!shown?'':'none';
+      filterCount.textContent=q?(shown?shown+' / '+list.length:'No matches'):(list.length+' template'+(list.length===1?'':'s'));
+    };
+    filterInput.addEventListener('input',()=>{luciTplFilter=filterInput.value;applyFilter()});
+    applyFilter();
     editor.append(listEl);
     const editing=luciTplEditId?list.find(t=>t.id===luciTplEditId):null;
     const form=document.createElement('div');form.className='luci-tpl-form';
     const nameLabel=document.createElement('label');nameLabel.className='luci-tpl-field';
     const nspan=document.createElement('span');nspan.textContent='Name';
-    const nameInput=document.createElement('input');nameInput.className='input luci-tpl-name';nameInput.type='text';nameInput.placeholder='Template name';nameInput.value=editing?editing.name:'';
+    const nameInput=document.createElement('input');nameInput.className='input luci-tpl-name';nameInput.type='text';nameInput.placeholder='Template name';nameInput.value=luciTplDraftName;
+    nameInput.addEventListener('input',()=>{luciTplDraftName=nameInput.value});
     nameLabel.append(nspan,nameInput);
     const promptLabel=document.createElement('label');promptLabel.className='luci-tpl-field';
     const pspan=document.createElement('span');pspan.textContent='Prompt';
-    const promptInput=document.createElement('textarea');promptInput.className='input luci-tpl-prompt';promptInput.rows=3;promptInput.placeholder='Template prompt';promptInput.value=editing?editing.text:'';
+    const promptInput=document.createElement('textarea');promptInput.className='input luci-tpl-prompt';promptInput.rows=3;promptInput.placeholder='Template prompt';promptInput.value=luciTplDraftPrompt;
+    promptInput.addEventListener('input',()=>{luciTplDraftPrompt=promptInput.value});
     promptLabel.append(pspan,promptInput);form.append(nameLabel,promptLabel);
     if(luciTplErr){const err=document.createElement('div');err.className='luci-tpl-err';err.textContent=luciTplErr;form.append(err)}
     const frow=document.createElement('div');frow.className='luci-tpl-actions';
     const saveBtn=document.createElement('button');saveBtn.type='button';saveBtn.className='btn sm primary';saveBtn.textContent=editing?'Update template':'Save template';
     saveBtn.addEventListener('click',()=>{
       luciTplNotice='';
-      const name=nameInput.value.trim(),text=promptInput.value.trim();
+      luciTplDraftName=nameInput.value;luciTplDraftPrompt=promptInput.value;
+      const name=luciTplDraftName.trim(),text=luciTplDraftPrompt.trim();
       if(!name){luciTplErr='Enter a template name.';luciTemplateTools();const el=document.querySelector('.luci-tpl-name');if(el)el.focus();return}
       if(!text){luciTplErr='Enter template prompt text.';luciTemplateTools();const el=document.querySelector('.luci-tpl-prompt');if(el)el.focus();return}
       const current=luciTemplatesGet();
       if(editing){const updated=current.map(t=>t.id===editing.id?{...t,id:luciTemplateId(name,current,editing.id),name,text}:t);luciTemplatesSet(updated)}
       else luciTemplatesSet([...current,{id:luciTemplateId(name,current),name,text}]);
-      luciTplEditId=null;luciTplErr='';luciTemplateTools();
+      luciTplEditId=null;luciTplErr='';luciTplDraftClear();luciTemplateTools();
       const note=document.createElement('div');note.className='luci-tpl-saved';note.textContent='Template saved.';
       const ed=document.querySelector('.luci-tpl-editor');if(ed)ed.append(note);
     });
     const cancel=document.createElement('button');cancel.type='button';cancel.className='btn sm';cancel.textContent=editing?'Cancel edit':'Clear';
-    cancel.addEventListener('click',()=>{luciTplEditId=null;luciTplErr='';luciTemplateTools()});
+    cancel.addEventListener('click',()=>{luciTplEditId=null;luciTplErr='';luciTplDraftClear();luciTemplateTools()});
     frow.append(saveBtn,cancel);form.append(frow);editor.append(form);
-    editor.addEventListener('keydown',ev=>{if(ev.key==='Escape'){luciTplOpen=false;luciTplEditId=null;luciTplErr='';luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools()}});
+    editor.addEventListener('keydown',ev=>{if(ev.key==='Escape'){luciTplOpen=false;luciTplEditId=null;luciTplErr='';luciTplDraftClear();luciTplPending=null;luciTplNotice='';luciTplNoticeKind='ok';luciTemplateTools()}});
     tools.append(editor);
   }
-  function luciSettingsWorkspace(){let ws='';try{for(const cfg of cliSession.values()){if(cfg&&typeof cfg.workspace==='string'&&cfg.workspace.trim()){ws=cfg.workspace.trim();break}}}catch{}if(!ws){try{ws=String(localStorage.getItem('lu.cli.workspace')||'').trim()}catch{}}return ws}
+  function luciSettingsWorkspace(){let ws='';try{const s=localStorage.getItem('lu.cli.workspace');if(s!==null)return String(s).trim()}catch{}try{for(const cfg of cliSession.values()){if(cfg&&typeof cfg.workspace==='string'&&cfg.workspace.trim()){ws=cfg.workspace.trim();break}}}catch{}return ws}
   function luciCurrentWorkspace(threadId){const id=threadId===undefined?luciCtxLatest.threadId:threadId;if(id){const tw=luciThreadWorkspaceGet(id);if(tw)return tw}return luciSettingsWorkspace()}
   let luciWsFiles=[],luciWsFilesWorkspace='',luciWsFilesAt=0,luciWsFilesPromise=null;
   function luciLoadWorkspaceFiles(workspace){
@@ -1476,15 +1852,15 @@ module.exports=function({replace,range}){
       Gt(id,{t:'notice',tone:allowed?'info':'warn',text});
     }
     const ctx=data.context&&typeof data.context==='object'?data.context:{};
-    const activeSkills=Array.isArray(ctx.activeSkills)?ctx.activeSkills.map(s=>typeof s==='string'?s:String(s&&s.id||'')).filter(Boolean):[];
+    const activeSkills=[...new Set((Array.isArray(ctx.activeSkills)?ctx.activeSkills:[]).map(s=>typeof s==='string'?s:String(s&&s.id||'')).filter(s=>/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(s)))].slice(0,20);
     luciThreadSkillsSet(id,activeSkills);
-    const mentioned=Array.isArray(ctx.mentionedFiles)?ctx.mentionedFiles.map(String).filter(Boolean):[];
+    const mentioned=[...new Set((Array.isArray(ctx.mentionedFiles)?ctx.mentionedFiles:[]).map(luciSafeMentionPath).filter(Boolean))].slice(0,20);
     luciThreadFilesSet(id,mentioned);
     const importedWorkspace=typeof ctx.workspace==='string'?ctx.workspace.trim():'';
     if(importedWorkspace&&luciIsAbsoluteFolderPath(importedWorkspace))luciThreadWorkspaceSet(id,importedWorkspace);
-    const remembered=Array.isArray(ctx.rememberedMcpTools)?ctx.rememberedMcpTools.map(t=>typeof t==='string'?t:String(t&&t.tool||'')).filter(Boolean):[];
+    const remembered=[...new Set((Array.isArray(ctx.rememberedMcpTools)?ctx.rememberedMcpTools:[]).map(t=>typeof t==='string'?t:String(t&&t.tool||'')).filter(t=>/^[A-Za-z0-9_.:-]{1,200}$/.test(t)))].slice(0,50);
     luciThreadMcpAllowedSet(id,remembered);
-    const projectFiles=Array.isArray(ctx.projectInstructionFiles)?ctx.projectInstructionFiles.map(f=>({name:String(f&&f.name||''),chars:Number(f&&f.chars)||0})).filter(f=>f.name):[];
+    const projectFiles=Array.isArray(ctx.projectInstructionFiles)?ctx.projectInstructionFiles.map(f=>({name:String(f&&f.name||'').slice(0,200),chars:Number(f&&f.chars)||0})).filter(f=>f.name).slice(0,20):[];
     const mcpServer=ctx.mcpServer&&typeof ctx.mcpServer==='object'?{server:String(ctx.mcpServer.server||'Roblox_Studio'),available:!!ctx.mcpServer.available,configured:!!ctx.mcpServer.configured,approvals:String(ctx.mcpServer.approvals||'explicit'),tools:[]}:null;
     luciThreadCtx[id]={skills:activeSkills.map(sid=>({id:sid,name:sid})),projectFiles,files:[],library:Array.isArray(luciSkillMeta)?luciSkillMeta.length:0,mcp:mcpServer};
     const importedCps=(Array.isArray(data.checkpoints)?data.checkpoints:[]).map((cp,idx)=>{

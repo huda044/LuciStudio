@@ -84,16 +84,15 @@ function snapshot(readFn){
  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Studio snapshot timed out')),SNAPSHOT_TIMEOUT_MS)});
  return Promise.race([snapshotOnce(readFn),timeout]).finally(()=>clearTimeout(timer));
 }
-// Optional bridge token. The desktop UI's studioSnapshot() fetch does not send
-// x-luci-token yet, so requiring it unconditionally would break the snapshot
-// feature; the token is therefore only enforced when LUCI_BRIDGE_TOKEN_STRICT=1
-// (with LUCI_BRIDGE_TOKEN set to the expected value). Fail closed in strict
-// mode when no token is configured.
+// Optional bridge token. When LUCI_BRIDGE_TOKEN is set, /snapshot requires the
+// same x-luci-token header as the agent bridge; the desktop studioSnapshot()
+// fetch sends it from localStorage. LUCI_BRIDGE_TOKEN_STRICT=1 additionally
+// refuses requests when no token is configured.
 function tokenOk(req){
- if(process.env.LUCI_BRIDGE_TOKEN_STRICT!=='1')return true;
  const expected=process.env.LUCI_BRIDGE_TOKEN||'';
+ if(!expected)return process.env.LUCI_BRIDGE_TOKEN_STRICT!=='1';
  const provided=req.headers['x-luci-token'];
- if(!expected||typeof provided!=='string')return false;
+ if(typeof provided!=='string')return false;
  const a=Buffer.from(provided),b=Buffer.from(expected);
  return a.length===b.length&&timingSafeEqual(a,b);
 }

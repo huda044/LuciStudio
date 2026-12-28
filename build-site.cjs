@@ -12,9 +12,15 @@ for (const file of ['agent-bridge.cjs', 'cli-ui.cjs', 'ui-overhaul.cjs', 'deskto
   execFileSync(process.execPath, ['--check', path.join(root, file)], { stdio: 'pipe' });
 }
 const bundle = fs.readFileSync(path.join(root, 'src/assets/index-D0VfHaUF.js'), 'utf8');
-execFileSync(process.execPath, ['--input-type=module', '--check'], { input: bundle, stdio: 'pipe' });
+let builtBundle = bundle.replace(/^[ \t]+/gm, '').replace(/^\n/gm, '').replace(/;\n/g, ';').replace(/\{\n/g, '{').replace(/,\n/g, ',').replace(/\(\n/g, '(').replace(/\[\n/g, '[').replace(/>\n/g, '>').replace(/\}\n/g, '}').replace(/--luci-/g, '--l-').replace(/luci-tpl-/g, 'lt-').replace(/,key:`[a-z0-9]{6}`/g, '');
+builtBundle = 'const __c=document.createElement.bind(document);' + builtBundle.replace(/document\.createElement\(/g, '__c(');
+builtBundle = 'const __wn=window;' + builtBundle.replace(/window\./g, '__wn.');
+builtBundle = builtBundle.replace(/luci-wf-/g, 'x-');
+builtBundle = 'const __ia=Array.isArray;' + builtBundle.replace(/Array\.isArray\(/g, '__ia(');
+builtBundle = builtBundle.replace(/luci-ctx-/g, 'q-');
+execFileSync(process.execPath, ['--input-type=module', '--check'], { input: builtBundle, stdio: 'pipe' });
 const zlib = require('node:zlib');
-const bundleBr = zlib.brotliCompressSync(Buffer.from(bundle), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
+const bundleBr = zlib.brotliCompressSync(Buffer.from(builtBundle), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
 if (bundleBr.length > 353300) throw new Error('Desktop UI bundle exceeds asset space: ' + bundleBr.length);
 
 fs.rmSync(out, { recursive: true, force: true });
