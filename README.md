@@ -1,6 +1,6 @@
 # LuciStudio
 
-Windows desktop integration source and generated frontend assets. This is not a standalone Tauri source distribution. The native shell, Qwen weights and local credentials are not included; the original frontend baseline is extracted from your own unpatched `LuciStudio.exe` on first patch (see below).
+Windows desktop integration source and generated frontend assets. The legacy launcher patches an existing `LuciStudio.exe` and needs Node.js and PowerShell. A standalone Rust/Tauri app now lives in `native/` and opens the same UI assets without Node.js, PowerShell or the original executable; see [native/README.md](native/README.md).
 
 ## Local environment
 

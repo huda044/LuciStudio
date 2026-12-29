@@ -1,0 +1,44 @@
+name: Native Windows build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'native/**'
+      - 'src/**'
+      - '.github/workflows/native-build.yml'
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'src/**'
+      - '.github/workflows/native-build.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/src-tauri -> target
+      - name: Build release executable
+        run: cargo build --release
+      - name: Package portable folder
+        shell: pwsh
+        working-directory: native
+        run: |
+          $portable = Join-Path $PWD 'dist\LuciStudio-portable'
+          New-Item -ItemType Directory -Path $portable -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $PWD 'src-tauri\target\release\luci-studio-native.exe') -Destination (Join-Path $portable 'LuciStudio.exe') -Force
+          Copy-Item -LiteralPath (Join-Path $PWD 'README.md') -Destination (Join-Path $portable 'README.md') -Force
+          Set-Content -LiteralPath (Join-Path $portable 'portable.flag') -Value 'portable mode' -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LuciStudio-portable
+          path: native/dist/LuciStudio-portable
+          if-no-files-found: error

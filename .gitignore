@@ -19,3 +19,8 @@ agent-keys*.json
 settings.json
 *.pem
 *.key
+
+# Rust/Tauri build output and generated icons
+native/src-tauri/target/
+native/src-tauri/gen/
+native/src-tauri/icons/

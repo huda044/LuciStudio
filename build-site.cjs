@@ -8,7 +8,7 @@ const { execFileSync } = require('node:child_process');
 const root = __dirname;
 const out = path.join(root, 'dist');
 
-for (const file of ['agent-bridge.cjs', 'cli-ui.cjs', 'ui-overhaul.cjs', 'desktop.cjs', 'mcp-probe.cjs', 'build-site.cjs', 'tests/agent-bridge.test.cjs', 'src/assets/ui-overhaul.js']) {
+for (const file of ['agent-bridge.cjs', 'cli-ui.cjs', 'ui-overhaul.cjs', 'desktop.cjs', 'mcp-probe.cjs', 'build-site.cjs', 'tests/agent-bridge.test.cjs', 'src/assets/ui-overhaul.js', 'src/assets/native-shim.js']) {
   execFileSync(process.execPath, ['--check', path.join(root, file)], { stdio: 'pipe' });
 }
 const bundle = fs.readFileSync(path.join(root, 'src/assets/index-D0VfHaUF.js'), 'utf8');
