@@ -64,6 +64,9 @@ cargo tauri build
 
 ## Packaging
 
+- **Portable build gotcha (Windows without UCRT)**: `RUSTFLAGS='-C target-feature=+crt-static'` is required on Windows images that do not ship the app-local UCRT DLLs (`api-ms-win-crt-*-l1-1-0.dll`). Without it the release exe exits immediately with `0xC0000135` (STATUS_DLL_NOT_FOUND). `WebView2Loader.dll` must also sit next to the exe; `package-windows.ps1` sets the flag and copies both.
+
+
 - **Windows installer**: `cargo tauri build` in `native\src-tauri` (or step 3 of `native\package-windows.ps1`) creates an NSIS installer at `native\src-tauri\target\release\bundle\nsis\LuciStudio_0.1.0_x64-setup.exe` using the per-user install mode.
 - **Portable build**: run `native\package-windows.ps1`. It runs `cargo build --release`, copies the self-contained executable to `native\dist\LuciStudio-portable\LuciStudio.exe` (the UI and all 30 skills are embedded; only WebView2 and optional provider CLIs are needed), includes `portable.flag` so the app stores its data in `data\` next to the executable, and creates `native\dist\LuciStudio-portable.zip`.
 - To use local Qwen with the portable/installed app, use **Set up Local AI** in Settings → Local AI, or place `llama-server.exe` under the active `inference\cpu\` folder (`%LOCALAPPDATA%\LuciStudio\inference\cpu\` by default, or `data\inference\cpu\` beside a portable executable) and the model `.gguf` next to it under `inference\`.
