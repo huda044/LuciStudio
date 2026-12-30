@@ -33,6 +33,21 @@ pub struct BridgeState {
 }
 
 impl BridgeState {
+    /// Signals the running turn to stop. Returns true when a signal was sent.
+    pub fn cancel_active(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        match inner.active.as_ref().and_then(|run| run.cancel.as_ref()) {
+            Some(tx) => tx.send(true).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Reports whether a turn is currently running.
+    pub fn is_active(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.active.is_some() || inner.chat_active
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -59,6 +74,7 @@ struct ActiveRun {
     pending: HashMap<String, PendingApproval>,
     remembered: HashSet<String>,
     emit: EventTx,
+    cancel: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 struct PendingApproval {
@@ -1534,6 +1550,7 @@ async fn run_agent_turn(
     request: AgentRequest,
     permission_token: &str,
     tx: &EventTx,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<String, String> {
     let found = bins();
     let binary = bin_for(&found, &request.provider)
@@ -1588,7 +1605,7 @@ async fn run_agent_turn(
     } else {
         None
     };
-    let result = run_agent_turn_inner(&request, &binary, permission_token, tx).await;
+    let result = run_agent_turn_inner(&request, &binary, permission_token, tx, &mut cancel).await;
     restore_hook_file(mcp_state);
     restore_hook_file(hook_state);
     if let Some(context) = checkpoint {
@@ -1647,6 +1664,7 @@ async fn run_agent_turn_inner(
     binary: &Path,
     permission_token: &str,
     tx: &EventTx,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<String, String> {
     let mentions = read_mentioned_files(&request.workspace, &request.mentions);
     let library: Vec<VendoredSkill> = load_all_skills()
@@ -1825,16 +1843,23 @@ async fn run_agent_turn_inner(
     let mut state = TurnState::new();
     let mut disconnected = false;
     loop {
-        let next = match tokio::time::timeout_at(deadline, lines.next_line()).await {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => break,
-            Ok(Err(_)) => {
+        let next = tokio::select! {
+            biased;
+            _ = cancel.changed() => {
                 kill_child_tree(&mut child).await;
-                return Err("Could not read CLI output.".into());
+                return Ok("cancelled".into());
             }
-            Err(_) => {
-                kill_child_tree(&mut child).await;
-                return Err("Agent timed out.".into());
+            line = tokio::time::timeout_at(deadline, lines.next_line()) => match line {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => break,
+                Ok(Err(_)) => {
+                    kill_child_tree(&mut child).await;
+                    return Err("Could not read CLI output.".into());
+                }
+                Err(_) => {
+                    kill_child_tree(&mut child).await;
+                    return Err("Agent timed out.".into());
+                }
             }
         };
         if next.trim().is_empty() {
@@ -1921,6 +1946,7 @@ async fn agent_handler(State(state): State<BridgeState>, Json(data): Json<Value>
     }
     let run_id = state.seq.fetch_add(1, Ordering::SeqCst);
     let token = random_token(16);
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let (stream_tx, stream_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(256);
     {
         let mut inner = state.inner.lock().unwrap();
@@ -1937,13 +1963,14 @@ async fn agent_handler(State(state): State<BridgeState>, Json(data): Json<Value>
             pending: HashMap::new(),
             remembered: request.remembered_mcp.iter().cloned().collect(),
             emit: stream_tx.clone(),
+            cancel: Some(cancel_tx),
         });
     }
     let state_clone = state.clone();
     let task_tx = stream_tx.clone();
     tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_agent_turn(request, &token, &task_tx).await;
+        let result = run_agent_turn(request, &token, &task_tx, cancel_rx).await;
         let elapsed = started.elapsed().as_millis() as u64;
         match result {
             Ok(stop) => {

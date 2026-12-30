@@ -129,6 +129,42 @@ fn studio_disconnect() -> Value {
     bridge::studio_disconnect_value()
 }
 #[tauri::command]
+fn agent_start(
+    state: tauri::State<'_, bridge::BridgeState>,
+    provider: Option<String>,
+    workspace: Option<String>,
+) -> Value {
+    let label = match provider.as_deref() {
+        Some("codex") => "Codex",
+        Some("antigravity") => "Antigravity",
+        _ => "Claude Code",
+    };
+    let cwd = workspace.unwrap_or_default();
+    json!({
+        "name": label,
+        "native": true,
+        "loadSession": false,
+        "busy": state.is_active(),
+        "cwd": cwd,
+        "configOptions": [],
+        "models": Value::Null,
+        "modes": Value::Null
+    })
+}
+
+#[tauri::command]
+fn agent_cancel(state: tauri::State<'_, bridge::BridgeState>, session_id: Option<String>) -> Value {
+    let _ = session_id;
+    json!({"cancelled": state.cancel_active()})
+}
+
+#[tauri::command]
+fn agent_permission(key: String, option_id: Option<String>) -> Value {
+    let _ = (key, option_id);
+    json!({"ok": true})
+}
+
+#[tauri::command]
 async fn checkpoint_list(thread_id: Option<String>, workspace: Option<String>) -> Result<Value, String> {
     let thread = thread_id.unwrap_or_else(|| "default".to_string());
     tokio::task::spawn_blocking(move || bridge::checkpoint_list_value(&thread, workspace.as_deref()))
@@ -276,6 +312,9 @@ fn main() {
             studio_call,
             studio_connect,
             studio_disconnect,
+            agent_start,
+            agent_cancel,
+            agent_permission,
             checkpoint_list,
             checkpoint_diff,
             checkpoint_revert,
