@@ -100,9 +100,54 @@ fn subagent_models() -> Value {
 }
 
 #[tauri::command]
-fn studio_call_json(name: Option<String>, args: Option<Value>) -> Value {
-    let _ = (name, args);
-    json!([])
+async fn studio_call_json(name: Option<String>, args: Option<Value>) -> Result<Value, String> {
+    let tool = name.unwrap_or_default();
+    tokio::task::spawn_blocking(move || bridge::studio_call_value(&tool, args))
+        .await
+        .map_err(|err| format!("Studio call failed: {err}"))?
+}
+
+#[tauri::command]
+async fn studio_call(name: Option<String>, args: Option<Value>) -> Result<Value, String> {
+    let tool = name.unwrap_or_default();
+    tokio::task::spawn_blocking(move || bridge::studio_call_raw_value(&tool, args))
+        .await
+        .map_err(|err| format!("Studio call failed: {err}"))?
+}
+
+#[tauri::command]
+async fn studio_connect() -> Result<Value, String> {
+    tokio::task::spawn_blocking(|| bridge::studio_call_value("list_roblox_studios", None))
+        .await
+        .map_err(|err| format!("Studio connect failed: {err}"))??;
+    let mcp = bridge::studio_mcp_info(true);
+    Ok(json!({"tools": mcp.get("tools").cloned().unwrap_or_else(|| json!([]))}))
+}
+
+#[tauri::command]
+fn studio_disconnect() -> Value {
+    bridge::studio_disconnect_value()
+}
+#[tauri::command]
+async fn checkpoint_list(thread_id: Option<String>, workspace: Option<String>) -> Result<Value, String> {
+    let thread = thread_id.unwrap_or_else(|| "default".to_string());
+    tokio::task::spawn_blocking(move || bridge::checkpoint_list_value(&thread, workspace.as_deref()))
+        .await
+        .map_err(|err| format!("Checkpoint list failed: {err}"))?
+}
+
+#[tauri::command]
+async fn checkpoint_diff(id: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || bridge::checkpoint_diff_value(&id))
+        .await
+        .map_err(|err| format!("Checkpoint diff failed: {err}"))?
+}
+
+#[tauri::command]
+async fn checkpoint_revert(id: String, key: String) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || bridge::checkpoint_revert_value(&id, &key))
+        .await
+        .map_err(|err| format!("Checkpoint revert failed: {err}"))?
 }
 
 #[tauri::command]
@@ -228,6 +273,12 @@ fn main() {
             skill_set_enabled,
             subagent_models,
             studio_call_json,
+            studio_call,
+            studio_connect,
+            studio_disconnect,
+            checkpoint_list,
+            checkpoint_diff,
+            checkpoint_revert,
             studio_set_target,
             storage_save,
             app_paths,

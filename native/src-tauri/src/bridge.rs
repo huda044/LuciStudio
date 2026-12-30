@@ -5450,6 +5450,187 @@ fn restore_checkpoint_files(
     Ok(record)
 }
 
+fn checkpoint_find_thread(id: &str) -> Option<String> {
+    if !checkpoint_valid_id(id) {
+        return None;
+    }
+    let root = checkpoint_root().join("threads");
+    let entries = fs::read_dir(&root).ok()?;
+    for entry in entries.flatten() {
+        let meta = entry.path().join(id).join("meta.json");
+        let Ok(text) = fs::read_to_string(&meta) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(thread_id) = record.get("threadId").and_then(Value::as_str) {
+            return Some(thread_id.to_string());
+        }
+    }
+    None
+}
+
+fn checkpoint_ui_summary(record: &Value) -> Value {
+    let files = record
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut added = 0u64;
+    let mut modified = 0u64;
+    let mut deleted = 0u64;
+    for file in &files {
+        match file.get("status").and_then(Value::as_str) {
+            Some("added") => added += 1,
+            Some("deleted") => deleted += 1,
+            _ => modified += 1,
+        }
+    }
+    let rolled_back = record
+        .get("rolledBackAt")
+        .and_then(Value::as_str)
+        .map(|text| !text.is_empty())
+        .unwrap_or(false);
+    let partial = record
+        .get("partialRestoredAt")
+        .and_then(Value::as_str)
+        .map(|text| !text.is_empty())
+        .unwrap_or(false);
+    json!({
+        "id": record.get("id").cloned().unwrap_or(Value::Null),
+        "label": format!("{added} added · {modified} modified · {deleted} deleted"),
+        "createdAt": record.get("createdAt").cloned().unwrap_or(Value::Null),
+        "added": added,
+        "modified": modified,
+        "deleted": deleted,
+        "additions": record.get("additions").cloned().unwrap_or_else(|| json!(0)),
+        "deletions": record.get("deletions").cloned().unwrap_or_else(|| json!(0)),
+        "reverted": rolled_back,
+        "partial": partial,
+        "workspace": record.get("workspace").cloned().unwrap_or(Value::Null)
+    })
+}
+
+fn checkpoint_preview_hunks(preview: &str) -> Vec<Value> {
+    let mut hunks: Vec<Value> = Vec::new();
+    let mut lines: Vec<Value> = Vec::new();
+    let mut old_no: u64 = 1;
+    let mut new_no: u64 = 1;
+    let mut open = false;
+    for raw in preview.lines() {
+        if raw.starts_with("--- ") || raw.starts_with("+++ ") {
+            continue;
+        }
+        if raw == "@@" {
+            if open {
+                hunks.push(json!({"header": "@@", "lines": std::mem::take(&mut lines)}));
+            }
+            open = true;
+            continue;
+        }
+        if raw == "…" {
+            continue;
+        }
+        let mut chars = raw.chars();
+        let Some(prefix) = chars.next() else {
+            continue;
+        };
+        let text: String = chars.collect();
+        let (kind, old, new) = match prefix {
+            '+' => {
+                let value = new_no;
+                new_no += 1;
+                ("add", Value::Null, json!(value))
+            }
+            '-' => {
+                let value = old_no;
+                old_no += 1;
+                ("del", json!(value), Value::Null)
+            }
+            _ => {
+                let (o, n) = (old_no, new_no);
+                old_no += 1;
+                new_no += 1;
+                ("context", json!(o), json!(n))
+            }
+        };
+        lines.push(json!({"kind": kind, "text": text, "old": old, "new": new}));
+    }
+    if open || !lines.is_empty() {
+        hunks.push(json!({"header": "@@", "lines": lines}));
+    }
+    hunks
+}
+
+fn checkpoint_ui_files(record: &Value) -> Value {
+    let files = record
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let items: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let path = file
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .replace('\\', "/");
+            let preview = file.get("preview").and_then(Value::as_str).unwrap_or("");
+            let restored = file
+                .get("restoredAt")
+                .and_then(Value::as_str)
+                .map(|text| !text.is_empty())
+                .unwrap_or(false);
+            json!({
+                "key": path,
+                "path": path.split('/').map(Value::from).collect::<Vec<_>>(),
+                "status": file.get("status").cloned().unwrap_or_else(|| json!("modified")),
+                "additions": file.get("additions").cloned().unwrap_or_else(|| json!(0)),
+                "deletions": file.get("deletions").cloned().unwrap_or_else(|| json!(0)),
+                "binary": file.get("binary").cloned().unwrap_or(Value::Bool(false)),
+                "reverted": restored,
+                "hunks": checkpoint_preview_hunks(preview)
+            })
+        })
+        .collect();
+    json!({"files": items})
+}
+
+/// Changes panel: summaries for one thread, newest first.
+pub fn checkpoint_list_value(thread_id: &str, workspace: Option<&str>) -> Result<Value, String> {
+    let thread_id = validate_thread_id(thread_id.trim())?;
+    let records = checkpoint_list_records(&thread_id, workspace);
+    Ok(Value::Array(
+        records.iter().map(checkpoint_ui_summary).collect(),
+    ))
+}
+
+/// Changes panel: per-file diffs for one checkpoint.
+pub fn checkpoint_diff_value(id: &str) -> Result<Value, String> {
+    let thread_id = checkpoint_find_thread(id).ok_or_else(|| "Checkpoint not found.".to_string())?;
+    let loaded = load_checkpoint_for_restore(&thread_id, id)?;
+    let _ = loaded;
+    let dir = checkpoint_thread_dir(&thread_id).join(id).join("meta.json");
+    let text = fs::read_to_string(&dir).map_err(|_| "Checkpoint not found.".to_string())?;
+    let record = serde_json::from_str::<Value>(&text)
+        .map_err(|_| "Checkpoint not found.".to_string())?;
+    Ok(checkpoint_ui_files(&record))
+}
+
+/// Changes panel: restore one file from a checkpoint.
+pub fn checkpoint_revert_value(id: &str, key: &str) -> Result<Value, String> {
+    let thread_id = checkpoint_find_thread(id).ok_or_else(|| "Checkpoint not found.".to_string())?;
+    match restore_checkpoint_files(&thread_id, id, Some(&json!([key]))) {
+        Ok(_) => Ok(json!({"done": 1, "missed": []})),
+        Err(message) if message.contains("not in checkpoint") => {
+            Ok(json!({"done": 0, "missed": [key]}))
+        }
+        Err(message) => Err(message),
+    }
+}
+
 async fn checkpoint_list_handler(Json(data): Json<Value>) -> Response {
     let thread_id = match thread_id_from(data.get("threadId")) {
         Ok(value) => value,
@@ -5703,7 +5884,7 @@ fn studio_mcp_config(mcp_enabled: bool) -> Option<StudioMcpConfig> {
     })
 }
 
-fn studio_mcp_info(mcp_enabled: bool) -> Value {
+pub fn studio_mcp_info(mcp_enabled: bool) -> Value {
     let server = studio_mcp_server();
     let configured = mcp_enabled && server.available && !server.command.is_empty();
     let tools = if configured {
@@ -6340,6 +6521,196 @@ fn snapshot_session() -> &'static Mutex<Option<StudioMcpSession>> {
     SESSION.get_or_init(|| Mutex::new(None))
 }
 
+const STUDIO_UI_TOOLS: &[&str] = &[
+    "list_roblox_studios",
+    "get_studio_state",
+    "list_place",
+    "open_place",
+    "close_place",
+    "search_game_tree",
+    "inspect_instance",
+    "script_search",
+    "script_grep",
+    "script_read",
+    "multi_edit",
+    "execute_luau",
+    "start_stop_play",
+    "get_console_output",
+    "screen_capture",
+    "save_place",
+    "get_permissions",
+    "search_asset",
+    "wait_job_finished",
+    "http_get",
+    "skill",
+    "list_roblox_skills",
+    "get_roblox_skill",
+];
+
+fn studio_tool_allowed(name: &str) -> bool {
+    STUDIO_UI_TOOLS.iter().any(|item| *item == name)
+}
+
+fn studio_call_once(name: &str, args: &Value) -> Result<Value, StudioRpcError> {
+    let mutex = snapshot_session();
+    let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
+    let result = (|| {
+        if guard.is_none() {
+            *guard = Some(start_studio_session()?);
+        }
+        let session = guard.as_mut().ok_or_else(|| {
+            StudioRpcError::Server("Studio MCP is not available.".to_string())
+        })?;
+        studio_read_tool(session, name, args.clone())
+    })();
+    if let Err(error) = &result {
+        if error.is_transport() {
+            *guard = None;
+        }
+    }
+    result
+}
+
+fn studio_raw_once(name: &str, args: &Value) -> Result<Value, StudioRpcError> {
+    let mutex = snapshot_session();
+    let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
+    let result = (|| {
+        if guard.is_none() {
+            *guard = Some(start_studio_session()?);
+        }
+        let session = guard.as_mut().ok_or_else(|| {
+            StudioRpcError::Server("Studio MCP is not available.".to_string())
+        })?;
+        session.rpc("tools/call", json!({"name": name, "arguments": args}))
+    })();
+    if let Err(error) = &result {
+        if error.is_transport() {
+            *guard = None;
+        }
+    }
+    result
+}
+
+/// Runs one permitted Studio MCP tool and returns the raw MCP result envelope,
+/// which is what the Studio panels expect (`content: [{type, text}]`).
+pub fn studio_call_raw_value(name: &str, args: Option<Value>) -> Result<Value, String> {
+    let (tool, args) = studio_prepare_call(name, args)?;
+    match studio_raw_once(tool, &args) {
+        Ok(value) => Ok(value),
+        Err(error) if error.is_transport() => {
+            crate::storage::append_log(
+                "app.log",
+                &format!("Studio tool {tool} retry: {}", error.message()),
+            );
+            studio_raw_once(tool, &args).map_err(|error| error.message())
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+fn studio_prepare_call(name: &str, args: Option<Value>) -> Result<(&str, Value), String> {
+    let tool = name.trim();
+    if !studio_tool_allowed(tool) {
+        return Err(format!("Studio tool is not available: {tool}"));
+    }
+    let args = match args {
+        None | Some(Value::Null) => json!({}),
+        Some(value) if value.is_object() => value,
+        Some(_) => return Err("Studio tool arguments must be a JSON object.".to_string()),
+    };
+    Ok((tool, args))
+}
+
+fn studio_call_retry(name: &str, args: &Value) -> Result<Value, String> {
+    match studio_call_once(name, args) {
+        Ok(value) => Ok(value),
+        Err(error) if error.is_transport() => {
+            crate::storage::append_log(
+                "app.log",
+                &format!("Studio tool {name} retry: {}", error.message()),
+            );
+            studio_call_once(name, args).map_err(|error| error.message())
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+/// Runs one permitted Studio MCP tool for the UI panels.
+pub fn studio_call_value(name: &str, args: Option<Value>) -> Result<Value, String> {
+    let (tool, args) = studio_prepare_call(name, args)?;
+    studio_call_retry(tool, &args)
+}
+
+#[cfg(test)]
+mod studio_call_tests {
+    use super::*;
+
+    #[test]
+    fn allows_ui_tools_and_rejects_agent_only_ones() {
+        assert!(studio_tool_allowed("list_roblox_studios"));
+        assert!(studio_tool_allowed("execute_luau"));
+        assert!(!studio_tool_allowed("subagent"));
+        assert!(studio_tool_allowed("save_place"));
+        assert!(!studio_tool_allowed("submit_feedback"));
+        assert!(!studio_tool_allowed(""));
+        assert!(!studio_tool_allowed("../escape"));
+    }
+
+    #[test]
+    fn preview_hunks_split_added_and_removed_lines() {
+        let preview = "--- a/x.lua\n+++ b/x.lua\n@@\n local a = 1\n-print(a)\n+print(a + 1)\n";
+        let hunks = checkpoint_preview_hunks(preview);
+        assert_eq!(hunks.len(), 1);
+        let lines = hunks[0]["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["kind"], json!("context"));
+        assert_eq!(lines[1]["kind"], json!("del"));
+        assert_eq!(lines[2]["kind"], json!("add"));
+        assert_eq!(lines[2]["text"], json!("print(a + 1)"));
+    }
+
+    #[test]
+    fn summary_counts_statuses_and_flags_rolled_back() {
+        let record = json!({
+            "id": "abc",
+            "createdAt": "2026-12-30T10:00:00Z",
+            "additions": 7,
+            "deletions": 2,
+            "rolledBackAt": "2026-12-30T11:00:00Z",
+            "files": [
+                {"path": "a.lua", "status": "added"},
+                {"path": "b.lua", "status": "modified"},
+                {"path": "c.lua", "status": "deleted"}
+            ]
+        });
+        let summary = checkpoint_ui_summary(&record);
+        assert_eq!(summary["added"], json!(1));
+        assert_eq!(summary["modified"], json!(1));
+        assert_eq!(summary["deleted"], json!(1));
+        assert_eq!(summary["reverted"], json!(true));
+        assert_eq!(summary["additions"], json!(7));
+    }
+
+    #[test]
+    fn prepares_arguments_and_rejects_bad_shapes() {
+        let (tool, args) = studio_prepare_call(" search_game_tree ", None).unwrap();
+        assert_eq!(tool, "search_game_tree");
+        assert_eq!(args, json!({}));
+        let (_, args) = studio_prepare_call("inspect_instance", Some(json!({"path": "Workspace"}))).unwrap();
+        assert_eq!(args["path"], json!("Workspace"));
+        assert!(studio_prepare_call("not_a_tool", None).is_err());
+        assert!(studio_prepare_call("inspect_instance", Some(json!([1, 2]))).is_err());
+        assert!(studio_prepare_call("inspect_instance", Some(json!("text"))).is_err());
+    }
+}
+
+pub fn studio_disconnect_value() -> Value {
+    let mutex = snapshot_session();
+    let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
+    *guard = None;
+    json!(true)
+}
+
 fn snapshot_collect() -> Result<Value, String> {
     let mutex = snapshot_session();
     let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
@@ -6798,7 +7169,7 @@ fn read_skill_limited(path: &Path) -> Result<(String, bool), String> {
     let mut file =
         fs::File::open(path).map_err(|err| format!("Could not read skill file: {err}"))?;
     let mut buffer = Vec::new();
-    let mut reader = file.by_ref().take(SKILL_MAX_BYTES as u64 + 1);
+    let mut reader = Read::by_ref(&mut file).take(SKILL_MAX_BYTES as u64 + 1);
     reader
         .read_to_end(&mut buffer)
         .map_err(|err| format!("Could not read skill file: {err}"))?;
