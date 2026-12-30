@@ -5,11 +5,8 @@ $dist = Join-Path $root 'dist'
 $portable = Join-Path $dist 'LuciStudio-portable'
 $exe = Join-Path $root 'src-tauri\target\release\luci-studio-native.exe'
 
-# The Windows image these builds run on ships no UCRT app-local DLLs, so the
-# gnullvm toolchain must link the CRT statically or the exe dies with
-# STATUS_DLL_NOT_FOUND (0xC0000135) before any window appears.
-# WebView2Loader.dll is a real runtime dependency and is copied beside the exe.
-$env:RUSTFLAGS = '-C target-feature=+crt-static'
+# WebView2Loader.dll is a real runtime dependency: copy it beside the exe or the
+# app exits at once with 0xC0000135 (STATUS_DLL_NOT_FOUND) and no window appears.
 
 Write-Host '[1/3] Building portable release executable...'
 cargo build --release --manifest-path $manifest
