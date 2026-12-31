@@ -33,6 +33,21 @@ pub struct BridgeState {
 }
 
 impl BridgeState {
+    /// Signals the running turn to stop. Returns true when a signal was sent.
+    pub fn cancel_active(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        match inner.active.as_ref().and_then(|run| run.cancel.as_ref()) {
+            Some(tx) => tx.send(true).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Reports whether a turn is currently running.
+    pub fn is_active(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.active.is_some() || inner.chat_active
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -59,6 +74,7 @@ struct ActiveRun {
     pending: HashMap<String, PendingApproval>,
     remembered: HashSet<String>,
     emit: EventTx,
+    cancel: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 struct PendingApproval {
@@ -1534,6 +1550,7 @@ async fn run_agent_turn(
     request: AgentRequest,
     permission_token: &str,
     tx: &EventTx,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<String, String> {
     let found = bins();
     let binary = bin_for(&found, &request.provider)
@@ -1588,7 +1605,7 @@ async fn run_agent_turn(
     } else {
         None
     };
-    let result = run_agent_turn_inner(&request, &binary, permission_token, tx).await;
+    let result = run_agent_turn_inner(&request, &binary, permission_token, tx, &mut cancel).await;
     restore_hook_file(mcp_state);
     restore_hook_file(hook_state);
     if let Some(context) = checkpoint {
@@ -1647,6 +1664,7 @@ async fn run_agent_turn_inner(
     binary: &Path,
     permission_token: &str,
     tx: &EventTx,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<String, String> {
     let mentions = read_mentioned_files(&request.workspace, &request.mentions);
     let library: Vec<VendoredSkill> = load_all_skills()
@@ -1825,16 +1843,23 @@ async fn run_agent_turn_inner(
     let mut state = TurnState::new();
     let mut disconnected = false;
     loop {
-        let next = match tokio::time::timeout_at(deadline, lines.next_line()).await {
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => break,
-            Ok(Err(_)) => {
+        let next = tokio::select! {
+            biased;
+            _ = cancel.changed() => {
                 kill_child_tree(&mut child).await;
-                return Err("Could not read CLI output.".into());
+                return Ok("cancelled".into());
             }
-            Err(_) => {
-                kill_child_tree(&mut child).await;
-                return Err("Agent timed out.".into());
+            line = tokio::time::timeout_at(deadline, lines.next_line()) => match line {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => break,
+                Ok(Err(_)) => {
+                    kill_child_tree(&mut child).await;
+                    return Err("Could not read CLI output.".into());
+                }
+                Err(_) => {
+                    kill_child_tree(&mut child).await;
+                    return Err("Agent timed out.".into());
+                }
             }
         };
         if next.trim().is_empty() {
@@ -1921,6 +1946,7 @@ async fn agent_handler(State(state): State<BridgeState>, Json(data): Json<Value>
     }
     let run_id = state.seq.fetch_add(1, Ordering::SeqCst);
     let token = random_token(16);
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let (stream_tx, stream_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(256);
     {
         let mut inner = state.inner.lock().unwrap();
@@ -1937,13 +1963,14 @@ async fn agent_handler(State(state): State<BridgeState>, Json(data): Json<Value>
             pending: HashMap::new(),
             remembered: request.remembered_mcp.iter().cloned().collect(),
             emit: stream_tx.clone(),
+            cancel: Some(cancel_tx),
         });
     }
     let state_clone = state.clone();
     let task_tx = stream_tx.clone();
     tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_agent_turn(request, &token, &task_tx).await;
+        let result = run_agent_turn(request, &token, &task_tx, cancel_rx).await;
         let elapsed = started.elapsed().as_millis() as u64;
         match result {
             Ok(stop) => {
@@ -5450,6 +5477,976 @@ fn restore_checkpoint_files(
     Ok(record)
 }
 
+const ATTACH_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn workspace_or_err(workspace: Option<&str>) -> Result<PathBuf, String> {
+    let raw = workspace.unwrap_or("").trim();
+    if raw.is_empty() {
+        return Err("Set a workspace folder first.".into());
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err("The workspace folder must be an absolute path.".into());
+    }
+    if !path.is_dir() {
+        return Err(format!("Workspace folder not found: {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn attached_kind(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp") || lower.ends_with(".gif")
+    {
+        "image"
+    } else if lower.ends_with(".rbxm") || lower.ends_with(".rbxmx") || lower.ends_with(".obj")
+        || lower.ends_with(".fbx") || lower.ends_with(".glb") || lower.ends_with(".gltf")
+    {
+        "model"
+    } else if lower.ends_with(".mp3") || lower.ends_with(".ogg") || lower.ends_with(".wav")
+    {
+        "audio"
+    } else if lower.ends_with(".lua") || lower.ends_with(".luau") || lower.ends_with(".txt")
+        || lower.ends_with(".md") || lower.ends_with(".json")
+    {
+        "text"
+    } else {
+        "file"
+    }
+}
+
+fn image_data_url(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() > ATTACH_MAX_BYTES {
+        return None;
+    }
+    let mime = match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
+/// Builds the attachment list the composer shows for dropped or pasted files.
+pub fn attach_paths_value(paths: &[String]) -> Result<Value, String> {
+    if paths.is_empty() {
+        return Err("No files selected.".into());
+    }
+    if paths.len() > 20 {
+        return Err("Attach at most 20 files.".into());
+    }
+    let mut items: Vec<Value> = Vec::new();
+    for raw in paths {
+        let path = Path::new(raw.trim());
+        if !path.is_absolute() {
+            return Err(format!("Attachment path must be absolute: {raw}"));
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return Err(format!("File not found: {raw}"));
+        };
+        if !meta.is_file() {
+            return Err(format!("Not a file: {raw}"));
+        }
+        if meta.len() as usize > ATTACH_MAX_BYTES {
+            return Err(format!("File is larger than 8 MB: {raw}"));
+        }
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| raw.clone());
+        let kind = attached_kind(&name);
+        let mut item = json!({
+            "path": path.to_string_lossy().to_string(),
+            "name": name,
+            "kind": kind,
+            "size": meta.len()
+        });
+        if let Some(data_url) = image_data_url(path) {
+            if let Some(object) = item.as_object_mut() {
+                object.insert("dataUrl".to_string(), Value::String(data_url));
+                object.insert("kind".to_string(), Value::String("image".to_string()));
+            }
+        }
+        items.push(item);
+    }
+    Ok(Value::Array(items))
+}
+
+/// Saves pasted bytes into the uploads folder and returns them as an attachment.
+pub fn attach_bytes_value(name: &str, base64: &str) -> Result<Value, String> {
+    let clean_name = name
+        .trim()
+        .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+    if clean_name.is_empty() || clean_name.len() > 128 {
+        return Err("Give the pasted file a short name.".into());
+    }
+    let bytes = base64_decode(base64).ok_or_else(|| "Invalid base64 payload.".to_string())?;
+    if bytes.is_empty() || bytes.len() > ATTACH_MAX_BYTES {
+        return Err("Pasted file is empty or larger than 8 MB.".into());
+    }
+    let dir = crate::storage::native_dir().join("uploads");
+    fs::create_dir_all(&dir).map_err(|err| format!("Could not prepare uploads folder: {err}"))?;
+    let stamp = now_epoch_millis();
+    let path = dir.join(format!("{stamp}-{clean_name}"));
+    fs::write(&path, &bytes).map_err(|err| format!("Could not save the pasted file: {err}"))?;
+    let mut item = json!({
+        "path": path.to_string_lossy().to_string(),
+        "name": clean_name,
+        "kind": attached_kind(&clean_name),
+        "size": bytes.len()
+    });
+    if let Some(data_url) = image_data_url(&path) {
+        if let Some(object) = item.as_object_mut() {
+            object.insert("dataUrl".to_string(), Value::String(data_url));
+            object.insert("kind".to_string(), Value::String("image".to_string()));
+        }
+    }
+    Ok(item)
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let filtered: Vec<u8> = text
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if filtered.is_empty() {
+        return Some(Vec::new());
+    }
+    if filtered.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(filtered.len() / 4 * 3);
+    for chunk in filtered.chunks(4) {
+        let mut values = [0u8; 4];
+        for (index, byte) in chunk.iter().enumerate() {
+            values[index] = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' => 0,
+                _ => return None,
+            };
+        }
+        let triple = ((values[0] as u32) << 18)
+            | ((values[1] as u32) << 12)
+            | ((values[2] as u32) << 6)
+            | (values[3] as u32);
+        out.push(((triple >> 16) & 0xff) as u8);
+        if chunk[2] != b'=' {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((triple & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn asset_root(workspace: Option<&str>) -> PathBuf {
+    match workspace.map(|value| PathBuf::from(value.trim())) {
+        Some(path) if path.is_absolute() => path.join("assets"),
+        _ => crate::storage::native_dir().join("assets"),
+    }
+}
+
+/// Lists generated assets (images, models, audio, vfx) with size and timestamps.
+pub fn assets_list_value(workspace: Option<&str>) -> Result<Value, String> {
+    let root = asset_root(workspace);
+    let mut items: Vec<Value> = Vec::new();
+    if !root.is_dir() {
+        return Ok(Value::Array(items));
+    }
+    let mut stack = vec![root.clone()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 4000 {
+                break;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis())
+                .unwrap_or(0);
+            items.push(json!({
+                "path": path.to_string_lossy().to_string(),
+                "name": name,
+                "kind": attached_kind(&name),
+                "size": meta.len(),
+                "modified": modified
+            }));
+        }
+    }
+    items.sort_by(|a, b| {
+        let am = a.get("modified").and_then(Value::as_u64).unwrap_or(0);
+        let bm = b.get("modified").and_then(Value::as_u64).unwrap_or(0);
+        bm.cmp(&am)
+    });
+    items.truncate(500);
+    Ok(Value::Array(items))
+}
+
+/// Recent asset uploads recorded in settings.
+pub fn uploads_history_value() -> Value {
+    let settings = crate::storage::get_settings().unwrap_or_else(|_| json!({}));
+    settings
+        .get("uploadsHistory")
+        .cloned()
+        .unwrap_or_else(|| json!([]))
+}
+
+/// Reads a text asset (svg, lua, json) with a size cap.
+pub fn asset_text_value(path: &str) -> Result<String, String> {
+    let file = Path::new(path.trim());
+    if !file.is_absolute() {
+        return Err("Asset path must be absolute.".into());
+    }
+    let meta = fs::metadata(file).map_err(|_| format!("Asset not found: {path}"))?;
+    if meta.len() > ATTACH_MAX_BYTES as u64 {
+        return Err("Asset is larger than 8 MB.".into());
+    }
+    fs::read_to_string(file).map_err(|_| "Asset is not valid UTF-8 text.".to_string())
+}
+
+/// Returns a base64 payload for binary assets.
+pub fn asset_base64_value(path: &str) -> Result<String, String> {
+    let file = Path::new(path.trim());
+    if !file.is_absolute() {
+        return Err("Asset path must be absolute.".into());
+    }
+    let meta = fs::metadata(file).map_err(|_| format!("Asset not found: {path}"))?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err("Asset is larger than 64 MB.".into());
+    }
+    let bytes = fs::read(file).map_err(|err| format!("Could not read asset: {err}"))?;
+    Ok(base64_encode(&bytes))
+}
+
+/// Returns a data URL for image assets so the UI can preview them.
+pub fn asset_data_url_value(path: &str) -> Result<String, String> {
+    let file = Path::new(path.trim());
+    if !file.is_absolute() {
+        return Err("Asset path must be absolute.".into());
+    }
+    image_data_url(file).ok_or_else(|| "Not a supported image.".to_string())
+}
+
+/// Runs one agent turn through the in-process bridge and reports how it ended.
+///
+/// The Compact button uses this path; the composer streams through /agent directly.
+pub fn agent_prompt_value(payload: &Value) -> Result<Value, String> {
+    if !payload.is_object() {
+        return Err("Invalid agent request.".into());
+    }
+    let mut request = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(610))
+        .build()
+        .post("http://127.0.0.1:49353/agent")
+        .set("Content-Type", "application/json");
+    if let Ok(token) = std::env::var("LUCI_BRIDGE_TOKEN") {
+        if !token.is_empty() {
+            request = request.set("x-luci-token", token.as_str());
+        }
+    }
+    let response = match request.send_string(&payload.to_string()) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, response)) => {
+            let text = response.into_string().unwrap_or_default();
+            let message = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(|text| text.to_string())
+                })
+                .unwrap_or_else(|| format!("Agent bridge HTTP {status}"));
+            return Err(message);
+        }
+        Err(error) => return Err(format!("Agent bridge unavailable: {error}")),
+    };
+    let body = response
+        .into_string()
+        .map_err(|_| "Agent bridge returned no stream.".to_string())?;
+    let mut stop_reason = "end_turn".to_string();
+    let mut text = String::new();
+    let mut failure: Option<String> = None;
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(chunk) = event.get("text").and_then(Value::as_str) {
+                    text.push_str(chunk);
+                }
+            }
+            Some("end") => {
+                if let Some(reason) = event.get("stopReason").and_then(Value::as_str) {
+                    stop_reason = reason.to_string();
+                }
+            }
+            Some("error") => {
+                if let Some(message) = event.get("message").and_then(Value::as_str) {
+                    failure = Some(message.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(message) = failure {
+        return Err(message);
+    }
+    Ok(json!({"stopReason": stop_reason, "text": text}))
+}
+
+/// Rigs are produced by the avatar pipeline; report the stored list.
+pub fn rigs_list_value() -> Value {
+    let path = crate::storage::native_dir().join("rigs");
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&path) {
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let meta = entry.path().join("rig.json");
+            if let Ok(text) = fs::read_to_string(&meta) {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    items.push(value);
+                }
+            }
+        }
+    }
+    Value::Array(items)
+}
+
+/// Icon sets live as json files under the native data folder.
+pub fn iconsets_list_value() -> Result<Value, String> {
+    let dir = crate::storage::native_dir().join("iconsets");
+    let mut items: Vec<Value> = Vec::new();
+    if !dir.is_dir() {
+        return Ok(Value::Array(items));
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(Value::Array(items));
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let slug = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.len() > 1024 * 1024 {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        items.push(json!({
+            "slug": slug,
+            "path": path.to_string_lossy().to_string(),
+            "text": text,
+            "modified": modified
+        }));
+    }
+    items.sort_by(|a, b| {
+        let am = a.get("modified").and_then(Value::as_u64).unwrap_or(0);
+        let bm = b.get("modified").and_then(Value::as_u64).unwrap_or(0);
+        bm.cmp(&am)
+    });
+    Ok(Value::Array(items))
+}
+
+/// Writes one icon set json file.
+pub fn iconset_save_value(slug: &str, text: &str) -> Result<Value, String> {
+    let clean = slug
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .collect::<String>();
+    if clean.is_empty() || clean.len() > 64 {
+        return Err("Invalid icon set name.".into());
+    }
+    if text.len() > 1024 * 1024 {
+        return Err("Icon set is larger than 1 MB.".into());
+    }
+    serde_json::from_str::<Value>(text).map_err(|_| "Icon set is not valid JSON.".to_string())?;
+    let dir = crate::storage::native_dir().join("iconsets");
+    fs::create_dir_all(&dir).map_err(|err| format!("Could not prepare iconsets folder: {err}"))?;
+    let path = dir.join(format!("{clean}.json"));
+    fs::write(&path, text).map_err(|err| format!("Could not write icon set: {err}"))?;
+    Ok(json!({"slug": clean, "path": path.to_string_lossy().to_string()}))
+}
+
+/// Deletes one icon set json file.
+pub fn iconset_delete_value(slug: &str) -> Result<Value, String> {
+    let clean = slug
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .collect::<String>();
+    if clean.is_empty() {
+        return Err("Invalid icon set name.".into());
+    }
+    let path = crate::storage::native_dir()
+        .join("iconsets")
+        .join(format!("{clean}.json"));
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|err| format!("Could not delete icon set: {err}"))?;
+    }
+    Ok(json!(true))
+}
+
+/// Claude Design projects live under the native data folder.
+pub fn cd_list_value() -> Result<Value, String> {
+    let dir = crate::storage::native_dir().join("claude-design");
+    let mut items: Vec<Value> = Vec::new();
+    if !dir.is_dir() {
+        return Ok(Value::Array(items));
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(Value::Array(items));
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let slug = entry.file_name().to_string_lossy().to_string();
+        let mut project = json!({"slug": slug});
+        if let Ok(text) = fs::read_to_string(path.join("studio.json")) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                if let Some(object) = project.as_object_mut() {
+                    object.insert("studio".to_string(), value);
+                }
+            }
+        }
+        items.push(project);
+    }
+    Ok(Value::Array(items))
+}
+
+/// Writes one file inside a Claude Design project folder.
+pub fn cd_save_value(slug: &str, name: &str, data: &str, is_base64: bool) -> Result<Value, String> {
+    let clean_slug = slug
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .collect::<String>();
+    if clean_slug.is_empty() || clean_slug.len() > 64 {
+        return Err("Invalid project name.".into());
+    }
+    let Some(safe_name) = workspace_safe_rel_path(name) else {
+        return Err("Invalid file name.".into());
+    };
+    let dir = crate::storage::native_dir().join("claude-design").join(&clean_slug);
+    let root = dir.clone();
+    fs::create_dir_all(&dir).map_err(|err| format!("Could not prepare project folder: {err}"))?;
+    let target = workspace_join_rel(&root, &safe_name);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("Could not prepare folder: {err}"))?;
+    }
+    if is_base64 {
+        let bytes = base64_decode(data).ok_or_else(|| "Invalid base64 payload.".to_string())?;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err("File is larger than 32 MB.".into());
+        }
+        fs::write(&target, bytes).map_err(|err| format!("Could not write file: {err}"))?;
+    } else {
+        if data.len() > 16 * 1024 * 1024 {
+            return Err("File is larger than 16 MB.".into());
+        }
+        fs::write(&target, data).map_err(|err| format!("Could not write file: {err}"))?;
+    }
+    Ok(json!({"path": target.to_string_lossy().to_string()}))
+}
+
+/// The rig assembly script used by the design converter.
+pub fn cd_scripts_value() -> Value {
+    json!({"assemble": "", "message": "Rig scripts are not bundled in the native build."})
+}
+
+/// UI style read back from settings pins.
+pub fn ui_style_get_value() -> Value {
+    let settings = crate::storage::get_settings().unwrap_or_else(|_| json!({}));
+    settings
+        .get("uiStylePins")
+        .cloned()
+        .unwrap_or_else(|| json!({}))
+}
+
+/// Saves UI style pins chosen in the inspector.
+pub fn ui_style_pin_value(guis: Value) -> Result<Value, String> {
+    let mut settings = crate::storage::get_settings()?;
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| "Invalid settings.".to_string())?;
+    object.insert("uiStylePins".to_string(), guis);
+    crate::storage::save_settings(settings)
+}
+
+/// Runs a prompt rewrite against the local model endpoint when it is up.
+pub fn improve_prompt_value(text: &str) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Type something first.".into());
+    }
+    if trimmed.chars().count() > 4000 {
+        return Err("Text is too long to improve (max 4000 characters).".into());
+    }
+    let body = json!({
+        "model": "luci-qwen-coder",
+        "messages": [
+            {"role": "system", "content": "Rewrite the user's Roblox Studio request as one clear, specific instruction. Reply with the rewritten request only."},
+            {"role": "user", "content": trimmed}
+        ],
+        "temperature": 0.2,
+        "max_tokens": 400
+    });
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .post("http://127.0.0.1:49351/v1/chat/completions")
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string())
+        .map_err(|_| "Local AI is not running. Start it in Settings → Local AI.".to_string())?;
+    let raw = response
+        .into_string()
+        .map_err(|_| "Local AI returned an unexpected answer.".to_string())?;
+    let value: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Local AI returned an unexpected answer.".to_string())?;
+    let text = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("message"))
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return Err("Local AI returned an empty rewrite.".to_string());
+    }
+    Ok(text)
+}
+
+// ---------------------------------------------------------------------------
+// Settings-backed UI commands
+// ---------------------------------------------------------------------------
+
+/// Reports which agent CLIs are installed, in the order the Setup panel shows them.
+pub fn setup_check_value() -> Value {
+    let found = bins();
+    let mut items = vec![json!({
+        "id": "studio",
+        "name": "Roblox Studio MCP",
+        "ok": studio_mcp_server().available,
+        "required": true
+    })];
+    for (id, label, required, path) in [
+        ("claude", "Claude Code", true, found.claude.clone()),
+        ("codex", "Codex", true, found.codex.clone()),
+        ("antigravity", "Antigravity", true, found.antigravity.clone()),
+    ] {
+        items.push(json!({
+            "id": id,
+            "name": label,
+            "ok": path.is_some(),
+            "required": required,
+            "path": path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+        }));
+    }
+    json!({"items": items})
+}
+
+/// Asset services only count as connected when a key has been stored.
+pub fn asset_services_value() -> Value {
+    let settings = crate::storage::get_settings().unwrap_or_else(|_| json!({}));
+    let services = settings
+        .get("assetServices")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Map::new();
+    for id in ["meshy", "tripo", "elevenlabs"] {
+        let connected = services
+            .get(id)
+            .and_then(Value::as_str)
+            .map(|key| !key.trim().is_empty())
+            .unwrap_or(false);
+        out.insert(id.to_string(), Value::Bool(connected));
+    }
+    Value::Object(out)
+}
+
+/// Stores an asset-service key. The value stays in settings.json and is never logged.
+pub fn asset_service_connect_value(id: &str, key: &str) -> Result<String, String> {
+    let allowed = ["meshy", "tripo", "elevenlabs"];
+    if !allowed.contains(&id) {
+        return Err(format!("Unknown asset service: {id}"));
+    }
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err("Paste an API key first.".into());
+    }
+    if trimmed.len() > 2048 {
+        return Err("That key is too long.".into());
+    }
+    let mut settings = crate::storage::get_settings()?;
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| "Invalid settings.".to_string())?;
+    let services = object
+        .entry("assetServices".to_string())
+        .or_insert_with(|| json!({}));
+    let map = services
+        .as_object_mut()
+        .ok_or_else(|| "Invalid settings.".to_string())?;
+    map.insert(id.to_string(), Value::String(trimmed.to_string()));
+    crate::storage::save_settings(settings)?;
+    Ok(asset_service_label(id).to_string())
+}
+
+/// Removes a stored asset-service key.
+pub fn asset_service_disconnect_value(id: &str) -> Result<Value, String> {
+    let mut settings = crate::storage::get_settings()?;
+    if let Some(map) = settings
+        .get_mut("assetServices")
+        .and_then(Value::as_object_mut)
+    {
+        map.remove(id);
+    }
+    crate::storage::save_settings(settings)?;
+    Ok(json!(true))
+}
+
+fn asset_service_label(id: &str) -> &'static str {
+    match id {
+        "meshy" => "MeshyAI",
+        "tripo" => "Tripo",
+        "elevenlabs" => "ElevenLabs",
+        _ => "Asset service",
+    }
+}
+
+/// Thread and cross memory live in Rust, so the Memory panel can show their paths.
+pub fn memory_info_value() -> Value {
+    let base = crate::storage::native_dir();
+    let memory = base.join("memory");
+    let threads = memory.join("threads");
+    json!({
+        "base": memory.to_string_lossy().to_string(),
+        "threads": threads.to_string_lossy().to_string(),
+        "exists": memory.is_dir(),
+        "threadCount": fs::read_dir(&threads).map(|entries| entries.flatten().count()).unwrap_or(0)
+    })
+}
+
+/// Obsidian integration is not part of the native build yet.
+pub fn obsidian_status_value() -> Value {
+    let settings = crate::storage::get_settings().unwrap_or_else(|_| json!({}));
+    let vault = settings
+        .get("obsidianVault")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let configured = !vault.trim().is_empty() && Path::new(vault.trim()).is_dir();
+    json!({
+        "vault": vault,
+        "available": false,
+        "configured": configured,
+        "message": "Vault indexing is not built into the native app yet."
+    })
+}
+
+/// Voice input has no engine in the native build; report the state honestly.
+pub fn voice_status_value() -> Value {
+    json!({
+        "installed": false,
+        "installing": false,
+        "ready": false,
+        "engine": "none",
+        "message": "Voice input is not available in the native build."
+    })
+}
+
+/// Remote access needs the LuciStudio account service, which is offline-only here.
+pub fn remote_info_value() -> Value {
+    let settings = crate::storage::get_settings().unwrap_or_else(|_| json!({}));
+    let enabled = settings
+        .get("remoteEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let pc_id = settings
+        .get("remotePcId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    json!({
+        "enabled": enabled,
+        "pcId": pc_id,
+        "available": false,
+        "devices": [],
+        "message": "Remote access needs the LuciStudio service and is unavailable offline."
+    })
+}
+
+/// Providers are edited in the UI; this reports the stored shape for the pickers.
+pub fn providers_list_value() -> Value {
+    crate::storage::get_settings().unwrap_or_else(|_| json!({"providers": []}))
+}
+
+fn checkpoint_find_thread(id: &str) -> Option<String> {
+    if !checkpoint_valid_id(id) {
+        return None;
+    }
+    let root = checkpoint_root().join("threads");
+    let entries = fs::read_dir(&root).ok()?;
+    for entry in entries.flatten() {
+        let meta = entry.path().join(id).join("meta.json");
+        let Ok(text) = fs::read_to_string(&meta) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(thread_id) = record.get("threadId").and_then(Value::as_str) {
+            return Some(thread_id.to_string());
+        }
+    }
+    None
+}
+
+fn checkpoint_ui_summary(record: &Value) -> Value {
+    let files = record
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut added = 0u64;
+    let mut modified = 0u64;
+    let mut deleted = 0u64;
+    for file in &files {
+        match file.get("status").and_then(Value::as_str) {
+            Some("added") => added += 1,
+            Some("deleted") => deleted += 1,
+            _ => modified += 1,
+        }
+    }
+    let rolled_back = record
+        .get("rolledBackAt")
+        .and_then(Value::as_str)
+        .map(|text| !text.is_empty())
+        .unwrap_or(false);
+    let partial = record
+        .get("partialRestoredAt")
+        .and_then(Value::as_str)
+        .map(|text| !text.is_empty())
+        .unwrap_or(false);
+    json!({
+        "id": record.get("id").cloned().unwrap_or(Value::Null),
+        "label": format!("{added} added · {modified} modified · {deleted} deleted"),
+        "createdAt": record.get("createdAt").cloned().unwrap_or(Value::Null),
+        "added": added,
+        "modified": modified,
+        "deleted": deleted,
+        "additions": record.get("additions").cloned().unwrap_or_else(|| json!(0)),
+        "deletions": record.get("deletions").cloned().unwrap_or_else(|| json!(0)),
+        "reverted": rolled_back,
+        "partial": partial,
+        "workspace": record.get("workspace").cloned().unwrap_or(Value::Null)
+    })
+}
+
+fn checkpoint_preview_hunks(preview: &str) -> Vec<Value> {
+    let mut hunks: Vec<Value> = Vec::new();
+    let mut lines: Vec<Value> = Vec::new();
+    let mut old_no: u64 = 1;
+    let mut new_no: u64 = 1;
+    let mut open = false;
+    for raw in preview.lines() {
+        if raw.starts_with("--- ") || raw.starts_with("+++ ") {
+            continue;
+        }
+        if raw == "@@" {
+            if open {
+                hunks.push(json!({"header": "@@", "lines": std::mem::take(&mut lines)}));
+            }
+            open = true;
+            continue;
+        }
+        if raw == "…" {
+            continue;
+        }
+        let mut chars = raw.chars();
+        let Some(prefix) = chars.next() else {
+            continue;
+        };
+        let text: String = chars.collect();
+        let (kind, old, new) = match prefix {
+            '+' => {
+                let value = new_no;
+                new_no += 1;
+                ("add", Value::Null, json!(value))
+            }
+            '-' => {
+                let value = old_no;
+                old_no += 1;
+                ("del", json!(value), Value::Null)
+            }
+            _ => {
+                let (o, n) = (old_no, new_no);
+                old_no += 1;
+                new_no += 1;
+                ("context", json!(o), json!(n))
+            }
+        };
+        lines.push(json!({"kind": kind, "text": text, "old": old, "new": new}));
+    }
+    if open || !lines.is_empty() {
+        hunks.push(json!({"header": "@@", "lines": lines}));
+    }
+    hunks
+}
+
+fn checkpoint_ui_files(record: &Value) -> Value {
+    let files = record
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let items: Vec<Value> = files
+        .iter()
+        .map(|file| {
+            let path = file
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .replace('\\', "/");
+            let preview = file.get("preview").and_then(Value::as_str).unwrap_or("");
+            let restored = file
+                .get("restoredAt")
+                .and_then(Value::as_str)
+                .map(|text| !text.is_empty())
+                .unwrap_or(false);
+            json!({
+                "key": path,
+                "path": path.split('/').map(Value::from).collect::<Vec<_>>(),
+                "status": file.get("status").cloned().unwrap_or_else(|| json!("modified")),
+                "additions": file.get("additions").cloned().unwrap_or_else(|| json!(0)),
+                "deletions": file.get("deletions").cloned().unwrap_or_else(|| json!(0)),
+                "binary": file.get("binary").cloned().unwrap_or(Value::Bool(false)),
+                "reverted": restored,
+                "hunks": checkpoint_preview_hunks(preview)
+            })
+        })
+        .collect();
+    json!({"files": items})
+}
+
+/// Changes panel: summaries for one thread, newest first.
+pub fn checkpoint_list_value(thread_id: &str, workspace: Option<&str>) -> Result<Value, String> {
+    let thread_id = validate_thread_id(thread_id.trim())?;
+    let records = checkpoint_list_records(&thread_id, workspace);
+    Ok(Value::Array(
+        records.iter().map(checkpoint_ui_summary).collect(),
+    ))
+}
+
+/// Changes panel: per-file diffs for one checkpoint.
+pub fn checkpoint_diff_value(id: &str) -> Result<Value, String> {
+    let thread_id = checkpoint_find_thread(id).ok_or_else(|| "Checkpoint not found.".to_string())?;
+    let loaded = load_checkpoint_for_restore(&thread_id, id)?;
+    let _ = loaded;
+    let dir = checkpoint_thread_dir(&thread_id).join(id).join("meta.json");
+    let text = fs::read_to_string(&dir).map_err(|_| "Checkpoint not found.".to_string())?;
+    let record = serde_json::from_str::<Value>(&text)
+        .map_err(|_| "Checkpoint not found.".to_string())?;
+    Ok(checkpoint_ui_files(&record))
+}
+
+/// Changes panel: restore one file from a checkpoint.
+pub fn checkpoint_revert_value(id: &str, key: &str) -> Result<Value, String> {
+    let thread_id = checkpoint_find_thread(id).ok_or_else(|| "Checkpoint not found.".to_string())?;
+    match restore_checkpoint_files(&thread_id, id, Some(&json!([key]))) {
+        Ok(_) => Ok(json!({"done": 1, "missed": []})),
+        Err(message) if message.contains("not in checkpoint") => {
+            Ok(json!({"done": 0, "missed": [key]}))
+        }
+        Err(message) => Err(message),
+    }
+}
+
 async fn checkpoint_list_handler(Json(data): Json<Value>) -> Response {
     let thread_id = match thread_id_from(data.get("threadId")) {
         Ok(value) => value,
@@ -5703,7 +6700,7 @@ fn studio_mcp_config(mcp_enabled: bool) -> Option<StudioMcpConfig> {
     })
 }
 
-fn studio_mcp_info(mcp_enabled: bool) -> Value {
+pub fn studio_mcp_info(mcp_enabled: bool) -> Value {
     let server = studio_mcp_server();
     let configured = mcp_enabled && server.available && !server.command.is_empty();
     let tools = if configured {
@@ -6340,6 +7337,274 @@ fn snapshot_session() -> &'static Mutex<Option<StudioMcpSession>> {
     SESSION.get_or_init(|| Mutex::new(None))
 }
 
+const STUDIO_UI_TOOLS: &[&str] = &[
+    "list_roblox_studios",
+    "get_studio_state",
+    "list_place",
+    "open_place",
+    "close_place",
+    "search_game_tree",
+    "inspect_instance",
+    "script_search",
+    "script_grep",
+    "script_read",
+    "multi_edit",
+    "execute_luau",
+    "start_stop_play",
+    "get_console_output",
+    "screen_capture",
+    "save_place",
+    "get_permissions",
+    "search_asset",
+    "wait_job_finished",
+    "http_get",
+    "skill",
+    "list_roblox_skills",
+    "get_roblox_skill",
+];
+
+fn studio_tool_allowed(name: &str) -> bool {
+    STUDIO_UI_TOOLS.iter().any(|item| *item == name)
+}
+
+fn studio_call_once(name: &str, args: &Value) -> Result<Value, StudioRpcError> {
+    let mutex = snapshot_session();
+    let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
+    let result = (|| {
+        if guard.is_none() {
+            *guard = Some(start_studio_session()?);
+        }
+        let session = guard.as_mut().ok_or_else(|| {
+            StudioRpcError::Server("Studio MCP is not available.".to_string())
+        })?;
+        studio_read_tool(session, name, args.clone())
+    })();
+    if let Err(error) = &result {
+        if error.is_transport() {
+            *guard = None;
+        }
+    }
+    result
+}
+
+fn studio_raw_once(name: &str, args: &Value) -> Result<Value, StudioRpcError> {
+    let mutex = snapshot_session();
+    let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
+    let result = (|| {
+        if guard.is_none() {
+            *guard = Some(start_studio_session()?);
+        }
+        let session = guard.as_mut().ok_or_else(|| {
+            StudioRpcError::Server("Studio MCP is not available.".to_string())
+        })?;
+        session.rpc("tools/call", json!({"name": name, "arguments": args}))
+    })();
+    if let Err(error) = &result {
+        if error.is_transport() {
+            *guard = None;
+        }
+    }
+    result
+}
+
+/// Runs one permitted Studio MCP tool and returns the raw MCP result envelope,
+/// which is what the Studio panels expect (`content: [{type, text}]`).
+pub fn studio_call_raw_value(name: &str, args: Option<Value>) -> Result<Value, String> {
+    let (tool, args) = studio_prepare_call(name, args)?;
+    match studio_raw_once(tool, &args) {
+        Ok(value) => Ok(value),
+        Err(error) if error.is_transport() => {
+            crate::storage::append_log(
+                "app.log",
+                &format!("Studio tool {tool} retry: {}", error.message()),
+            );
+            studio_raw_once(tool, &args).map_err(|error| error.message())
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+fn studio_prepare_call(name: &str, args: Option<Value>) -> Result<(&str, Value), String> {
+    let tool = name.trim();
+    if !studio_tool_allowed(tool) {
+        return Err(format!("Studio tool is not available: {tool}"));
+    }
+    let args = match args {
+        None | Some(Value::Null) => json!({}),
+        Some(value) if value.is_object() => value,
+        Some(_) => return Err("Studio tool arguments must be a JSON object.".to_string()),
+    };
+    Ok((tool, args))
+}
+
+fn studio_call_retry(name: &str, args: &Value) -> Result<Value, String> {
+    match studio_call_once(name, args) {
+        Ok(value) => Ok(value),
+        Err(error) if error.is_transport() => {
+            crate::storage::append_log(
+                "app.log",
+                &format!("Studio tool {name} retry: {}", error.message()),
+            );
+            studio_call_once(name, args).map_err(|error| error.message())
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+/// Runs one permitted Studio MCP tool for the UI panels.
+pub fn studio_call_value(name: &str, args: Option<Value>) -> Result<Value, String> {
+    let (tool, args) = studio_prepare_call(name, args)?;
+    studio_call_retry(tool, &args)
+}
+
+#[cfg(test)]
+mod studio_call_tests {
+    use super::*;
+
+    #[test]
+    fn allows_ui_tools_and_rejects_agent_only_ones() {
+        assert!(studio_tool_allowed("list_roblox_studios"));
+        assert!(studio_tool_allowed("execute_luau"));
+        assert!(!studio_tool_allowed("subagent"));
+        assert!(studio_tool_allowed("save_place"));
+        assert!(!studio_tool_allowed("submit_feedback"));
+        assert!(!studio_tool_allowed(""));
+        assert!(!studio_tool_allowed("../escape"));
+    }
+
+    #[test]
+    fn base64_round_trips_and_rejects_garbage() {
+        let samples: [&[u8]; 4] = [b"", b"a", b"ab", b"abc"];
+        for sample in samples {
+            let encoded = base64_encode(sample);
+            assert_eq!(base64_decode(&encoded).unwrap(), sample);
+        }
+        let payload = b"LuciStudio assets";
+        assert_eq!(base64_encode(payload), "THVjaVN0dWRpbyBhc3NldHM=");
+        assert_eq!(base64_decode("THVjaVN0dWRpbyBhc3NldHM=").unwrap(), payload);
+        assert!(base64_decode("not-base64!!").is_none());
+        assert!(base64_decode("abc").is_none());
+    }
+
+    #[test]
+    fn attach_paths_rejects_relative_and_missing_files() {
+        assert!(attach_paths_value(&[]).is_err());
+        assert!(attach_paths_value(&["relative.txt".to_string()]).is_err());
+        assert!(attach_paths_value(&["Z:\\definitely\\missing\\file.png".to_string()]).is_err());
+    }
+
+    #[test]
+    fn attach_bytes_writes_inside_the_data_folder() {
+        let value = attach_bytes_value("pasted.txt", "aGVsbG8=").expect("paste should save");
+        let path = std::path::PathBuf::from(value["path"].as_str().unwrap());
+        assert!(path.is_absolute());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
+        assert_eq!(value["kind"], json!("text"));
+        let _ = fs::remove_file(&path);
+        assert!(attach_bytes_value("bad.txt", "%%%").is_err());
+        assert!(attach_bytes_value("   ", "aGVsbG8=").is_err());
+    }
+
+    #[test]
+    fn icon_sets_round_trip_through_disk() {
+        let slug = "luci-test-iconset";
+        let payload = json!({"name": "Test", "icons": [{"name": "one"}]}).to_string();
+        iconset_save_value(slug, &payload).expect("save");
+        let list = iconsets_list_value().expect("list");
+        let found = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["slug"] == json!(slug))
+            .cloned();
+        assert!(found.is_some(), "saved icon set must appear in the list");
+        assert_eq!(found.unwrap()["text"], json!(payload));
+        iconset_delete_value(slug).expect("delete");
+        let after = iconsets_list_value().expect("list");
+        assert!(!after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["slug"] == json!(slug)));
+        assert!(iconset_save_value("bad/name", "{}").is_ok());
+        assert!(iconset_save_value("ok", "not json").is_err());
+    }
+
+    #[test]
+    fn cd_save_confines_writes_to_the_project_folder() {
+        assert!(cd_save_value("", "a.json", "{}", false).is_err());
+        assert!(cd_save_value("ok", "../escape.json", "{}", false).is_err());
+        let good = cd_save_value("luci-test-project", "studio.json", "{\"a\":1}", false)
+            .expect("save");
+        let path = std::path::PathBuf::from(good["path"].as_str().unwrap());
+        assert!(path.is_absolute());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"a\":1}");
+        assert_eq!(cd_list_value().unwrap().as_array().unwrap().len() > 0, true);
+        let _ = fs::remove_dir_all(crate::storage::native_dir().join("claude-design").join("luci-test-project"));
+    }
+
+    #[test]
+    fn asset_readers_reject_relative_paths() {
+        assert!(asset_text_value("relative.svg").is_err());
+        assert!(asset_base64_value("relative.glb").is_err());
+        assert!(asset_data_url_value("relative.png").is_err());
+    }
+
+    #[test]
+    fn preview_hunks_split_added_and_removed_lines() {
+        let preview = "--- a/x.lua\n+++ b/x.lua\n@@\n local a = 1\n-print(a)\n+print(a + 1)\n";
+        let hunks = checkpoint_preview_hunks(preview);
+        assert_eq!(hunks.len(), 1);
+        let lines = hunks[0]["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["kind"], json!("context"));
+        assert_eq!(lines[1]["kind"], json!("del"));
+        assert_eq!(lines[2]["kind"], json!("add"));
+        assert_eq!(lines[2]["text"], json!("print(a + 1)"));
+    }
+
+    #[test]
+    fn summary_counts_statuses_and_flags_rolled_back() {
+        let record = json!({
+            "id": "abc",
+            "createdAt": "2026-12-30T10:00:00Z",
+            "additions": 7,
+            "deletions": 2,
+            "rolledBackAt": "2026-12-30T11:00:00Z",
+            "files": [
+                {"path": "a.lua", "status": "added"},
+                {"path": "b.lua", "status": "modified"},
+                {"path": "c.lua", "status": "deleted"}
+            ]
+        });
+        let summary = checkpoint_ui_summary(&record);
+        assert_eq!(summary["added"], json!(1));
+        assert_eq!(summary["modified"], json!(1));
+        assert_eq!(summary["deleted"], json!(1));
+        assert_eq!(summary["reverted"], json!(true));
+        assert_eq!(summary["additions"], json!(7));
+    }
+
+    #[test]
+    fn prepares_arguments_and_rejects_bad_shapes() {
+        let (tool, args) = studio_prepare_call(" search_game_tree ", None).unwrap();
+        assert_eq!(tool, "search_game_tree");
+        assert_eq!(args, json!({}));
+        let (_, args) = studio_prepare_call("inspect_instance", Some(json!({"path": "Workspace"}))).unwrap();
+        assert_eq!(args["path"], json!("Workspace"));
+        assert!(studio_prepare_call("not_a_tool", None).is_err());
+        assert!(studio_prepare_call("inspect_instance", Some(json!([1, 2]))).is_err());
+        assert!(studio_prepare_call("inspect_instance", Some(json!("text"))).is_err());
+    }
+}
+
+pub fn studio_disconnect_value() -> Value {
+    let mutex = snapshot_session();
+    let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
+    *guard = None;
+    json!(true)
+}
+
 fn snapshot_collect() -> Result<Value, String> {
     let mutex = snapshot_session();
     let mut guard = mutex.lock().unwrap_or_else(|error| error.into_inner());
@@ -6798,7 +8063,7 @@ fn read_skill_limited(path: &Path) -> Result<(String, bool), String> {
     let mut file =
         fs::File::open(path).map_err(|err| format!("Could not read skill file: {err}"))?;
     let mut buffer = Vec::new();
-    let mut reader = file.by_ref().take(SKILL_MAX_BYTES as u64 + 1);
+    let mut reader = Read::by_ref(&mut file).take(SKILL_MAX_BYTES as u64 + 1);
     reader
         .read_to_end(&mut buffer)
         .map_err(|err| format!("Could not read skill file: {err}"))?;

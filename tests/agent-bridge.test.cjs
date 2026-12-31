@@ -635,7 +635,8 @@ test('Studio MCP config connects for Claude, Codex and Antigravity and tools req
     const config=studioMcpConfig(true);
     assert.ok(config);
     assert.equal(config.server,STUDIO_MCP_SERVER);
-    assert.equal(config.entry.command,fake);
+    if (process.platform === 'win32') { assert.match(config.command, /cmd\.exe$/i); assert.ok(config.args.some(a => a.includes('fake-mcp.cmd'))); }
+    else assert.equal(config.command, fake);
     assert.equal(studioMcpConfig(false),null);
     const info=studioMcpInfo(true);
     assert.equal(info.available,true);
@@ -656,11 +657,18 @@ test('Studio MCP config connects for Claude, Codex and Antigravity and tools req
     assert.ok(ci>0);
     assert.ok(claude.args.includes('--strict-mcp-config'));
     const parsedClaude=JSON.parse(claude.args[ci+1]);
-    assert.equal(parsedClaude.mcpServers.Roblox_Studio.command,fake);
+    if (process.platform === 'win32') { assert.match(parsedClaude.mcpServers.Roblox_Studio.command, /cmd\.exe$/i); }
+    else assert.equal(parsedClaude.mcpServers.Roblox_Studio.command,fake);
 
     const codex=codexAgentCommand('gpt-5.4','https://api.openai.com/v1','sk-test',null,'workspace-write','ask',config);
-    assert.ok(codex.args.includes('mcp_servers.Roblox_Studio.command='+JSON.stringify(fake)));
-    assert.ok(!codex.args.some(a=>a.includes('mcp_servers.Roblox_Studio.args=')));
+    if (process.platform === 'win32') {
+      const cmdArg=codex.args.find(a=>a.startsWith('mcp_servers.Roblox_Studio.command='));
+      assert.ok(cmdArg && /cmd\.exe"/i.test(cmdArg));
+      assert.ok(codex.args.some(a=>a.startsWith('mcp_servers.Roblox_Studio.args=')));
+    } else {
+      assert.ok(codex.args.includes('mcp_servers.Roblox_Studio.command='+JSON.stringify(fake)));
+      assert.ok(!codex.args.some(a=>a.includes('mcp_servers.Roblox_Studio.args=')));
+    }
 
     const agy=agyAgentCommand('gemini-2.5-flash','https://generativelanguage.googleapis.com','sk-test',null,'execute','ask');
     const agySettings=JSON.parse(agy.args[agy.args.indexOf('--settings')+1]);
